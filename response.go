@@ -1,6 +1,7 @@
 package newsdataapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 )
@@ -111,33 +112,64 @@ func (r *Response) Aggregate() (map[string]any, error) {
 // snake_case JSON tags to match the API; AI-enriched fields (ai_*) are set on
 // articles where the platform produced them and are otherwise empty.
 //
+// On plans without the AI add-ons the API sends a plain notice string in place
+// of ai_tag, ai_region and ai_org: the list then holds that one notice
+// (IsPlanNotice recognises it), and SentimentStats is nil. List fields are
+// StringList, which also accepts such a single string; a field the API does
+// not send is nil.
+//
 // v2 renamed and regrouped these fields; see ArticleV2.
 type Article struct {
-	ArticleID      string         `json:"article_id"`
-	Title          string         `json:"title"`
-	Link           string         `json:"link"`
-	Description    string         `json:"description,omitempty"`
-	Content        string         `json:"content,omitempty"`
-	Keywords       []string       `json:"keywords,omitempty"`
-	Creator        []string       `json:"creator,omitempty"`
-	VideoURL       string         `json:"video_url,omitempty"`
-	ImageURL       string         `json:"image_url,omitempty"`
-	PubDate        string         `json:"pubDate,omitempty"`
-	PubDateTZ      string         `json:"pubDateTZ,omitempty"`
-	SourceID       string         `json:"source_id,omitempty"`
-	SourcePriority int            `json:"source_priority,omitempty"`
-	SourceURL      string         `json:"source_url,omitempty"`
-	SourceIcon     string         `json:"source_icon,omitempty"`
-	SourceName     string         `json:"source_name,omitempty"`
-	Language       string         `json:"language,omitempty"`
-	Country        []string       `json:"country,omitempty"`
-	Category       []string       `json:"category,omitempty"`
-	AITag          []string       `json:"ai_tag,omitempty"`
-	AIRegion       []string       `json:"ai_region,omitempty"`
-	AIOrg          []string       `json:"ai_org,omitempty"`
-	Sentiment      string         `json:"sentiment,omitempty"`
-	SentimentStats map[string]any `json:"sentiment_stats,omitempty"`
-	DataType       string         `json:"datatype,omitempty"`
-	Symbol         []string       `json:"symbol,omitempty"`
-	MarketID       []string       `json:"market_id,omitempty"`
+	ArticleID      string     `json:"article_id"`
+	Title          string     `json:"title"`
+	Link           string     `json:"link"`
+	Description    string     `json:"description,omitempty"`
+	Content        string     `json:"content,omitempty"`
+	Keywords       StringList `json:"keywords,omitempty"`
+	Creator        StringList `json:"creator,omitempty"`
+	VideoURL       string     `json:"video_url,omitempty"`
+	ImageURL       string     `json:"image_url,omitempty"`
+	PubDate        string     `json:"pubDate,omitempty"`
+	PubDateTZ      string     `json:"pubDateTZ,omitempty"`
+	SourceID       string     `json:"source_id,omitempty"`
+	SourcePriority int        `json:"source_priority,omitempty"`
+	SourceURL      string     `json:"source_url,omitempty"`
+	SourceIcon     string     `json:"source_icon,omitempty"`
+	SourceName     string     `json:"source_name,omitempty"`
+	Language       string     `json:"language,omitempty"`
+	Country        StringList `json:"country,omitempty"`
+	Category       StringList `json:"category,omitempty"`
+	AITag          StringList `json:"ai_tag,omitempty"`
+	AIRegion       StringList `json:"ai_region,omitempty"`
+	AIOrg          StringList `json:"ai_org,omitempty"`
+	Sentiment      string     `json:"sentiment,omitempty"`
+	SentimentStats JSONObject `json:"sentiment_stats,omitempty"`
+	DataType       string     `json:"datatype,omitempty"`
+	Symbol         StringList `json:"symbol,omitempty"`    // market endpoint
+	MarketID       StringList `json:"market_id,omitempty"` // market endpoint
+	FetchedAt      string     `json:"fetched_at,omitempty"`
+	AISummary      string     `json:"ai_summary,omitempty"`
+	Duplicate      bool       `json:"duplicate,omitempty"`
+	Coin           StringList `json:"coin,omitempty"` // crypto endpoint
+}
+
+// JSONObject is a JSON object decoded into a map. Anything other than an
+// object — such as the notice string the API sends in place of a field your
+// plan does not include, or null — decodes as nil, so one such field cannot
+// fail the whole page.
+type JSONObject map[string]any
+
+// UnmarshalJSON decodes a JSON object; any other JSON value decodes as nil.
+func (o *JSONObject) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		*o = nil
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return err
+	}
+	*o = m
+	return nil
 }

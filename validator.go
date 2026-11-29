@@ -3,6 +3,7 @@ package newsdataapi
 import (
 	"fmt"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ import (
 // See the README for the per-endpoint accepted parameter list.
 type Params map[string]any
 
-// validateAndEncode mirrors the Python/PHP/Node client validator: it lowercases
-// keys, drops nil/empty values, enforces mutually-exclusive groups, the
+// validateAndEncode validates parameters before a request is sent: it lowercases
+// keys, drops nil values (nil pointers included), enforces mutually-exclusive groups, the
 // sentiment_score-requires-sentiment rule, the from_date/to_date requirement on
 // count endpoints, and the size 1..50 bound. Lists are comma-joined; booleans
 // become "1"/"0".
@@ -35,10 +36,11 @@ func validateAndEncode(endpoint string, params Params) (url.Values, error) {
 		return nil, &NewsdataValidationError{Message: "unknown endpoint: " + endpoint}
 	}
 
-	// Lowercase keys; drop nil values.
+	// Lowercase keys; drop nil values. A nil pointer (*bool, *float64, ...)
+	// means "not set", like nil itself.
 	lowered := make(map[string]any, len(params))
 	for k, v := range params {
-		if v == nil {
+		if v == nil || isNilPointer(v) {
 			continue
 		}
 		lowered[strings.ToLower(k)] = v
@@ -63,19 +65,21 @@ func validateAndEncode(endpoint string, params Params) (url.Values, error) {
 		if !ok {
 			return nil, &NewsdataValidationError{Param: "rawQuery", Message: "rawQuery must be a string"}
 		}
-		return parseRawQuery(rawStr, allowed)
+		values, err := parseRawQuery(rawStr, allowed)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireDateRange(endpoint, func(name string) bool { return values.Get(name) != "" }); err != nil {
+			return nil, err
+		}
+		return values, nil
 	}
 
-	// Count endpoints require an explicit date range.
-	if requiresDateRange[endpoint] {
-		for _, required := range []string{"from_date", "to_date"} {
-			if v, ok := lowered[required]; !ok || isEmptyString(v) {
-				return nil, &NewsdataValidationError{
-					Param:   required,
-					Message: required + " is required for the " + endpoint + " endpoint",
-				}
-			}
-		}
+	if err := requireDateRange(endpoint, func(name string) bool {
+		v, ok := lowered[name]
+		return ok && !isEmptyString(v)
+	}); err != nil {
+		return nil, err
 	}
 
 	// Mutually-exclusive groups.
@@ -120,6 +124,24 @@ func validateAndEncode(endpoint string, params Params) (url.Values, error) {
 		out.Set(name, encoded)
 	}
 	return out, nil
+}
+
+// requireDateRange checks that the count endpoints get both dates, whether
+// they are passed as parameters or inside rawQuery; present reports whether a
+// parameter has a value.
+func requireDateRange(endpoint string, present func(name string) bool) error {
+	if !requiresDateRange[endpoint] {
+		return nil
+	}
+	for _, required := range []string{"from_date", "to_date"} {
+		if !present(required) {
+			return &NewsdataValidationError{
+				Param:   required,
+				Message: required + " is required for the " + endpoint + " endpoint",
+			}
+		}
+	}
+	return nil
 }
 
 func coerce(name string, value any) (string, error) {
@@ -289,4 +311,10 @@ func parseRawQuery(raw string, allowed map[string]bool) (url.Values, error) {
 func isEmptyString(v any) bool {
 	s, ok := v.(string)
 	return ok && s == ""
+}
+
+// isNilPointer reports whether v is a typed nil pointer, such as (*bool)(nil).
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Ptr && rv.IsNil()
 }

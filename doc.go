@@ -21,10 +21,10 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
-//	resp, err := client.Latest(context.Background(), newsdataapi.LatestParams{
-//	    Q:        "bitcoin",
-//	    Country:  []string{"us", "gb"},
-//	    Language: []string{"en"},
+//	resp, err := client.Latest(context.Background(), newsdataapi.Params{
+//	    "q":        "bitcoin",
+//	    "country":  []string{"us", "gb"},
+//	    "language": "en",
 //	})
 //	if err != nil {
 //	    log.Fatal(err)
@@ -37,5 +37,6 @@
 // All methods accept a context.Context for cancellation and deadlines. Errors
 // are typed (NewsdataValidationError, NewsdataAuthError, NewsdataRateLimitError,
 // NewsdataServerError, NewsdataAPIError, NewsdataNetworkError) and can be
-// inspected with errors.As.
+// inspected with errors.As; every one of them also matches *NewsdataError, the
+// catch-all.
 package newsdataapi

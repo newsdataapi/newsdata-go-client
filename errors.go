@@ -3,15 +3,18 @@ package newsdataapi
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
-// All errors returned by the SDK derive from NewsdataError, so callers can use
+// Every error returned by the SDK matches NewsdataError, so callers can use
 //
 //	var ndErr *newsdataapi.NewsdataError
 //	if errors.As(err, &ndErr) { ... }
 //
-// as a catch-all. More specific subclasses are provided for cases where
-// callers want to react differently (validation, auth, rate limiting, etc.).
+// as a catch-all: the matched NewsdataError carries the same message and wraps
+// the specific error, which errors.As can still reach. More specific types are
+// provided for cases where callers want to react differently (validation,
+// auth, rate limiting, etc.).
 
 // NewsdataError is the base type wrapping every SDK-originated error.
 type NewsdataError struct {
@@ -128,15 +131,23 @@ type NewsdataNetworkError struct {
 }
 
 func (e *NewsdataNetworkError) Error() string {
-	return "newsdataapi: network error: " + e.Err.Error()
+	// net/http quotes the request URL in its errors; never show the API key.
+	return "newsdataapi: network error: " + redactAPIKey(e.Err.Error())
 }
 
 func (e *NewsdataNetworkError) Unwrap() error { return e.Err }
 
 // NewsdataWebSocketError indicates a real-time stream failure (see WebSocket).
+//
+// When the server explained the failure in an error response before closing
+// ({"status":"error","results":{"message":...,"code":...}}), Message is the
+// server's explanation, Code its error code (for example "Unauthorized" or
+// "ServerError") and ResponseBody the raw response.
 type NewsdataWebSocketError struct {
-	Message string
-	Err     error
+	Message      string
+	Code         string // the server's error code, when it sent one
+	ResponseBody []byte // the server's raw error response, when it sent one
+	Err          error
 }
 
 func (e *NewsdataWebSocketError) Error() string {
@@ -166,6 +177,32 @@ var (
 	ErrNetwork    = errors.New("newsdataapi: network error")
 	ErrWebSocket  = errors.New("newsdataapi: websocket error")
 )
+
+// asNewsdataError implements the catch-all for errors.As: it fills a
+// **NewsdataError target with a NewsdataError that has err's message and
+// wraps err.
+func asNewsdataError(err error, target any) bool {
+	t, ok := target.(**NewsdataError)
+	if !ok {
+		return false
+	}
+	*t = &NewsdataError{Msg: strings.TrimPrefix(err.Error(), "newsdataapi: "), Err: err}
+	return true
+}
+
+// As hooks so errors.As(err, &ndErr) with ndErr *NewsdataError matches every
+// SDK error. Each type has its own method, so the match wraps that type and
+// not an embedded one.
+func (e *NewsdataValidationError) As(target any) bool          { return asNewsdataError(e, target) }
+func (e *NewsdataAPIError) As(target any) bool                 { return asNewsdataError(e, target) }
+func (e *NewsdataAuthError) As(target any) bool                { return asNewsdataError(e, target) }
+func (e *NewsdataRateLimitError) As(target any) bool           { return asNewsdataError(e, target) }
+func (e *NewsdataAPILimitExceededError) As(target any) bool    { return asNewsdataError(e, target) }
+func (e *NewsdataAPIKeyLimitExceededError) As(target any) bool { return asNewsdataError(e, target) }
+func (e *NewsdataServerError) As(target any) bool              { return asNewsdataError(e, target) }
+func (e *NewsdataNetworkError) As(target any) bool             { return asNewsdataError(e, target) }
+func (e *NewsdataWebSocketError) As(target any) bool           { return asNewsdataError(e, target) }
+func (e *NewsdataWebSocketAuthError) As(target any) bool       { return asNewsdataError(e, target) }
 
 // Is hooks so callers can use errors.Is(err, ErrValidation) etc.
 func (e *NewsdataValidationError) Is(target error) bool { return target == ErrValidation }

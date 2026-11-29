@@ -16,8 +16,10 @@ Official Go client for the [Newsdata.io](https://newsdata.io) News API. Wraps
 every endpoint (`latest`, `archive`, `sources`, `crypto`, `market`, `count`,
 `crypto/count`, `market/count`) with client-side parameter validation,
 automatic retries with exponential backoff, scroll/paginate helpers, and a
-typed error hierarchy. Idiomatic Go: `context.Context`-aware, no external
-runtime dependencies, safe for concurrent use.
+typed error hierarchy. Idiomatic Go: `context.Context`-aware, safe for
+concurrent use. The only external dependency is
+[`gorilla/websocket`](https://github.com/gorilla/websocket), for the real-time
+stream.
 
 ## Installation
 
@@ -146,7 +148,8 @@ for _, a := range articles {
 | `ImageURL`, `VideoURL` | `Media.ImageURL`, `Media.VideoURL` |
 | `Sentiment`, `SentimentStats` | `AI.Sentiment.Label`, `AI.Sentiment.Score` |
 | `AITag`, `AIRegion`, `AIOrg` | `AI.Tag`, `AI.Region`, `AI.Organization` |
-| — | `AI.Summary`, `FetchedAt`, `Duplicate`, `Coin`, `MarketID` |
+| `AISummary` | `AI.Summary` |
+| `FetchedAt`, `Duplicate`, `Coin`, `MarketID` | `FetchedAt`, `Duplicate`, `Coin`, `MarketID` |
 
 A field your plan does not include arrives as the API's notice string in place
 of the data (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it — a list
@@ -167,6 +170,12 @@ apart from real data.
 | `client.MarketCount(ctx, params)` | `/1/market/count` | Aggregate market counts |
 
 The real-time service is v2 only — there are no v1 WebSocket methods.
+
+v1 articles decode with `resp.Articles()`. On plans without the AI add-ons,
+`ai_tag`, `ai_region` and `ai_org` arrive as the API's notice string: the list
+fields are `StringList`, so the list then holds that single notice
+(`IsPlanNotice` recognises it), and `SentimentStats` — a `JSONObject` — is
+`nil`. A field the API does not send is `nil`.
 
 Every value in `Params` may be a `string`, a `[]string` (sent comma-joined),
 a `bool`, an `int`, a `float64`, or `*bool` / `*float64` if you need to
@@ -206,7 +215,10 @@ resp, err := client.Latest(ctx, newsdataapi.Params{
 ```
 
 `rawQuery` is mutually exclusive with all other parameters and is validated
-against the endpoint's allowed keys before the request is sent.
+against the endpoint's allowed keys before the request is sent (for the v1
+count endpoints it must also carry `from_date` and `to_date`). It works with
+`ScrollAll`, `Paginate` and `WebSocketRegister` too: parameters are validated
+once, and the page cursor (or `news_type`) is added afterwards.
 
 ## Client-side validation
 
@@ -214,15 +226,21 @@ Before any request leaves the process, parameters are validated and a typed
 `*NewsdataValidationError` is returned (no API quota spent) when:
 
 - a parameter is not accepted by that endpoint;
-- mutually-exclusive parameters are set together — `q`/`qInTitle`/`qInMeta`,
-  `country`/`excludecountry`, `category`/`excludecategory`,
-  `language`/`excludelanguage`, `domain`/`domainurl`/`excludedomain`;
+- mutually-exclusive parameters are set together — version 1:
+  `q`/`qInTitle`/`qInMeta`, `country`/`excludecountry`,
+  `category`/`excludecategory`, `language`/`excludelanguage`,
+  `domain`/`domainurl`/`excludedomain`/`excludedomainurl`; version 2:
+  `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`,
+  `category`/`exclude_category`, `language`/`exclude_language`,
+  `source_url`/`exclude_source_url`;
 - `size` is outside 1–50;
 - `sentiment_score` is set without `sentiment`;
 - a count endpoint is missing `from_date` or `to_date`.
 
-Booleans for `full_content`, `image`, `video`, and `removeduplicate` are
-coerced to `"1"`/`"0"`.
+Booleans for `full_content`, `image`, `video`, `removeduplicate`, and the
+version 2 `content` and `remove_duplicate` are coerced to `"1"`/`"0"`. A `nil`
+value — a nil pointer such as `(*bool)(nil)` included — means the parameter is
+not set.
 
 ## Real-time news (WebSocket)
 
@@ -289,12 +307,17 @@ rejection — bad API key or unknown
 `registration_id`, exhausted API credits, or too many simultaneous devices — returns
 `*NewsdataWebSocketAuthError` and is **not** retried.
 
-The server always accepts the handshake and then closes with code **1008** when
-the connection is refused, carrying one of three reasons: `invalid credentials
-or registration not found`, `api limit reached`, or `device limit reached` (more
-than 5 devices on one `registration_id`). Every other close code — including
-`1013` (`send timeout`, meaning the client read too slowly) — is transient and
-reconnects.
+When it refuses a connection, the server accepts the handshake, sends one error
+response — `{"status":"error","results":{"message":"…","code":"…"}}` — and
+closes. That response never reaches your handler: it becomes the returned
+error, whose `Message` is the server's explanation, `Code` its error code and
+`ResponseBody` the raw response. Close code **1008** is permanent; its reason
+is the bare code: `Unauthorized` or `InvalidRequest` (bad key or unknown
+`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
+Every other close code — `1011` (server error) and `1013` (the client read too
+slowly) included — is transient and reconnects; with `WithWSReconnect(false)`
+it returns `*NewsdataWebSocketError` carrying the server's message.
 
 **Each delivered article consumes 1 API credit per connected device.**
 
@@ -326,7 +349,9 @@ Runnable example: [`examples/websocket`](examples/websocket).
 ## Error handling
 
 All SDK errors satisfy the typed hierarchy and play nicely with `errors.As`
-and `errors.Is`:
+and `errors.Is`. Every one of them also matches the catch-all
+`var nd *newsdataapi.NewsdataError; errors.As(err, &nd)`, which carries the same
+message and wraps the specific error:
 
 ```go
 import "errors"
@@ -364,7 +389,7 @@ NewsdataAPIError                    (.StatusCode, .Message, .ResponseBody)
 │    real-time registration slots, not credits)
 └── NewsdataServerError             (5xx)
 NewsdataNetworkError                (.Err)
-NewsdataWebSocketError              (.Message, .Err — real-time stream)
+NewsdataWebSocketError              (.Message, .Code, .ResponseBody, .Err — real-time stream)
 └── NewsdataWebSocketAuthError      (policy-violation close 1008)
 ```
 
@@ -388,9 +413,14 @@ client, err := newsdataapi.NewClient(apiKey,
 `https://newsdata.io/api` and the client adds `/1/…` or `/2/…` itself. Before
 v0.3.0 it included the version, so drop the trailing `/1/` if you override it.
 
-Retries cover network errors, HTTP 429, and 5xx responses. 429 honours the
-`Retry-After` header (integer seconds or HTTP-date); otherwise the wait is
-exponential. Auth and other 4xx errors are never retried. A 429 that waiting
+Retries cover network errors (the client's own `WithTimeout` included), HTTP
+429, and 5xx responses. A 429 waits for its `Retry-After` (integer seconds or
+HTTP-date) plus one second; without the header, the wait is exponential. When
+`Retry-After` is longer than `WithRetryBackoffMax`, the call returns
+`NewsdataRateLimitError` at once with `RetryAfter` set, leaving the wait to
+you. `WithRetryBackoff(0)` means no wait. Auth and other 4xx errors are never
+retried, and a success envelope whose `results` is `null` is an error. The API
+key is redacted from every error message and log line. A 429 that waiting
 cannot fix is never retried: `NewsdataAPILimitExceededError` means the
 account's whole credit pool is exhausted, `NewsdataAPIKeyLimitExceededError`
 means this one key hit its own cap, and both unwrap to
@@ -398,9 +428,8 @@ means this one key hit its own cap, and both unwrap to
 `RegistrationLimitExceeded` is also never retried, but keeps the plain
 `NewsdataRateLimitError` — it is about real-time registration slots, not
 credits, and is fixed by deleting a registration. **`context.Context`
-cancellation interrupts retries immediately** — passing a cancelled or
-deadlined context returns a `NewsdataNetworkError` wrapping `context.Canceled`
-or `context.DeadlineExceeded`.
+cancellation interrupts retries immediately** — a cancelled or deadlined
+context returns a `NewsdataNetworkError` wrapping the context's error.
 
 ## Concurrency
 
@@ -415,8 +444,9 @@ go build ./examples/...
 ```
 
 The test suite uses `net/http/httptest` to mock the API end-to-end — no
-network access required. 30 tests cover the validator, request loop, retry
-behaviour, scroll + paginate, error mapping, and API-key redaction.
+network access required. It covers the validator, request loop, retry
+behaviour, scroll + paginate, error mapping, API-key redaction and the
+real-time stream.
 
 ## Related libraries
 

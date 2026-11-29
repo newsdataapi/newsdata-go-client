@@ -135,7 +135,7 @@ var mutexGroups = [][]string{
 }
 
 // Per-endpoint accepted parameters (lowercase API names). Mirrors the server's
-// FILTERS_MAPPING and the Python/PHP/Node clients.
+// FILTERS_MAPPING.
 var filters = map[string]map[string]bool{
 	"latest": setOf(
 		"q", "qintitle", "qinmeta", "country", "excludecountry", "category",
@@ -254,15 +254,16 @@ var filters = map[string]map[string]bool{
 	),
 	// Real-time query registration. The real-time service is v2 only, so these
 	// are the v2 filter names. No date or paging filters apply — a registered
-	// query matches news as it is published. `news_type` is set by
-	// WebSocketRegister, not by the caller.
+	// query matches news as it is published. `news_type` is not accepted from
+	// the caller: WebSocketRegister adds it after validation (so it also works
+	// with rawQuery).
 	"websocket_register": setOf(
 		"q", "q_in_title", "q_in_meta", "country", "exclude_country",
 		"category", "exclude_category", "language", "exclude_language",
 		"source_url", "exclude_source_url", "source_priority", "timezone",
 		"content", "image", "video", "remove_duplicate", "tag", "sentiment",
 		"sentiment_score", "region", "organization", "creator", "datatype",
-		"exclude_field", "news_type",
+		"exclude_field",
 	),
 	"websocket_fetch":  setOf(),
 	"websocket_delete": setOf("registration_id"),

@@ -40,6 +40,8 @@ import (
 // reconnected automatically with a capped exponential backoff. Pass
 // WithWSReconnect(false) to stop on the first disconnect instead. A permanent
 // rejection always returns *NewsdataWebSocketAuthError and is never retried.
+// The error response the server sends with a refusal never reaches the
+// handler: it becomes the returned error's Message, Code and ResponseBody.
 //
 // A single Stream call must not be shared between goroutines; separate Stream
 // calls on the same WebSocket are independent.
@@ -158,22 +160,54 @@ func (w *WebSocket) nextDelay(delay time.Duration) time.Duration {
 	return d
 }
 
+// refusal is the error response the server sends right before it closes a
+// refused connection: {"status":"error","results":{"message":...,"code":...}}.
+type refusal struct {
+	raw     []byte
+	message string
+	code    string
+}
+
+func newRefusal(data []byte) *refusal {
+	r := &refusal{raw: append([]byte(nil), data...)}
+	var frame struct {
+		Results json.RawMessage `json:"results"`
+	}
+	if json.Unmarshal(data, &frame) != nil {
+		return r
+	}
+	var text string
+	if json.Unmarshal(frame.Results, &text) == nil {
+		r.message = text
+		return r
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Code    string `json:"code"`
+	}
+	if json.Unmarshal(frame.Results, &obj) == nil {
+		r.message, r.code = obj.Message, obj.Code
+	}
+	return r
+}
+
 // permanentAuthError returns the error to surface if err is a permanent
 // rejection, else nil (the caller then treats it as transient and reconnects).
 //
-// The server always accepts the handshake and then closes with code 1008 on a
-// permanent failure — "invalid credentials or registration not found" (bad
-// apikey/registration_id, or the plan lacks WebSocket access), "api limit
-// reached" (no credits left), or "device limit reached" (more than the allowed
-// simultaneous devices for one registration_id, default 5). Every other close
-// code — including 1013 "send timeout", which means this client read too
-// slowly — is transient and reconnects.
+// On a refusal the server accepts the handshake, sends one error response and
+// closes with code 1008: a bad apikey or unknown registration_id
+// (Unauthorized, InvalidRequest), exhausted credits (ApiLimitExceeded,
+// ApiKeyLimitExceeded), or too many devices on one registration_id
+// (DeviceLimitExceeded); the close reason is that bare code. Every other close
+// code — 1011 (server error), 1013 (this client read too slowly) — is
+// transient and reconnects.
 //
-// The handshake-status check below is defensive: the documented server never
-// rejects the handshake itself, but a proxy in front of it might.
+// The handshake-status check below is defensive: the server never rejects the
+// handshake itself, but a proxy in front of it might.
 //
-// resp is the handshake response, non-nil only for websocket.ErrBadHandshake.
-func permanentAuthError(err error, resp *http.Response) *NewsdataWebSocketAuthError {
+// resp is the handshake response, non-nil only for websocket.ErrBadHandshake;
+// ref is the error response received before the close, if any.
+func permanentAuthError(err error, resp *http.Response, ref *refusal) *NewsdataWebSocketAuthError {
 	if errors.Is(err, websocket.ErrBadHandshake) {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized ||
 			resp.StatusCode == http.StatusForbidden) {
@@ -185,20 +219,35 @@ func permanentAuthError(err error, resp *http.Response) *NewsdataWebSocketAuthEr
 	}
 	var ce *websocket.CloseError
 	if errors.As(err, &ce) && ce.Code == wsPolicyViolation {
-		msg := ce.Text
-		if msg == "" {
-			msg = "connection rejected"
+		e := &NewsdataWebSocketError{Message: ce.Text, Code: ce.Text, Err: err}
+		if e.Message == "" {
+			e.Message = "connection rejected"
 		}
-		return &NewsdataWebSocketAuthError{
-			&NewsdataWebSocketError{Message: msg, Err: err},
+		if ref != nil {
+			e.ResponseBody = ref.raw
+			if ref.message != "" {
+				e.Message = ref.message
+			}
+			if ref.code != "" {
+				e.Code = ref.code
+			}
 		}
+		return &NewsdataWebSocketAuthError{e}
 	}
 	return nil
 }
 
 // transientError wraps a transient failure, used only when reconnect is off so
-// the caller stops instead of retrying.
-func transientError(err error, resp *http.Response) *NewsdataWebSocketError {
+// the caller stops instead of retrying. An error response received before the
+// close supplies the message.
+func transientError(err error, resp *http.Response, ref *refusal) *NewsdataWebSocketError {
+	if ref != nil {
+		msg := ref.message
+		if msg == "" {
+			msg = "connection closed"
+		}
+		return &NewsdataWebSocketError{Message: msg, Code: ref.code, ResponseBody: ref.raw, Err: err}
+	}
 	if errors.Is(err, websocket.ErrBadHandshake) && resp != nil {
 		return &NewsdataWebSocketError{
 			Message: fmt.Sprintf("handshake failed (HTTP %d)", resp.StatusCode),
@@ -277,12 +326,17 @@ func (w *WebSocket) runOnce(
 		resp.Body.Close()
 	}
 	if err != nil {
-		return false, w.handleFailure(ctx, err, resp, *delay, logURL)
+		return false, w.handleFailure(ctx, err, resp, *delay, logURL, nil)
 	}
 	defer conn.Close()
 
 	w.client.log("info", "connected to "+logURL)
-	*delay = w.reconnectDelay // reset after a successful connect
+	// Reset after a successful connect, unless the server refuses it.
+	refusedDelay := *delay
+	*delay = w.reconnectDelay
+	// The error response the server sends right before it closes a refused
+	// connection. Never handed to fn: returned with that close.
+	var ref *refusal
 
 	// No read limit: a single response can carry a full page of articles.
 	conn.SetReadLimit(0)
@@ -302,6 +356,8 @@ func (w *WebSocket) runOnce(
 	w.startKeepalive(conn, done)
 
 	for {
+		// Re-armed before every read, so time spent in fn is not counted.
+		w.armReadDeadline(conn)
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -310,16 +366,32 @@ func (w *WebSocket) runOnce(
 			if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 				return true, nil
 			}
-			return false, w.handleFailure(ctx, err, nil, *delay, logURL)
+			return false, w.handleFailure(ctx, err, nil, *delay, logURL, ref)
 		}
 
 		var parsed Response
 		if err := json.Unmarshal(data, &parsed); err != nil {
 			continue // skip malformed frames
 		}
+		if parsed.Status == "error" {
+			// Sent right before the server closes the connection: return it
+			// with that close, and keep backing off.
+			ref = newRefusal(data)
+			*delay = refusedDelay
+			continue
+		}
 		if err := fn(&parsed); err != nil {
 			return false, err
 		}
+	}
+}
+
+// armReadDeadline gives the next read pingInterval+pongTimeout to see data (a
+// pong included) before the connection counts as dead. No-op when keepalive
+// is off.
+func (w *WebSocket) armReadDeadline(conn *websocket.Conn) {
+	if w.pingInterval > 0 && w.pongTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(w.pingInterval + w.pongTimeout))
 	}
 }
 
@@ -330,14 +402,8 @@ func (w *WebSocket) startKeepalive(conn *websocket.Conn, done <-chan struct{}) {
 	if w.pingInterval <= 0 {
 		return
 	}
-	extend := func() {
-		if w.pongTimeout > 0 {
-			_ = conn.SetReadDeadline(time.Now().Add(w.pingInterval + w.pongTimeout))
-		}
-	}
-	extend()
 	conn.SetPongHandler(func(string) error {
-		extend()
+		w.armReadDeadline(conn)
 		return nil
 	})
 	go func() {
@@ -365,18 +431,22 @@ func (w *WebSocket) startKeepalive(conn *websocket.Conn, done <-chan struct{}) {
 // (when reconnect is off) transient ones stop the stream; otherwise it logs
 // and returns nil so Stream backs off and retries.
 func (w *WebSocket) handleFailure(
-	ctx context.Context, err error, resp *http.Response, delay time.Duration, logURL string,
+	ctx context.Context, err error, resp *http.Response, delay time.Duration, logURL string, ref *refusal,
 ) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if auth := permanentAuthError(err, resp); auth != nil {
+	if auth := permanentAuthError(err, resp, ref); auth != nil {
 		return auth
 	}
 	if !w.reconnect {
-		return transientError(err, resp)
+		return transientError(err, resp, ref)
+	}
+	reason := redactAPIKey(err.Error())
+	if ref != nil && ref.message != "" {
+		reason = ref.message
 	}
 	w.client.log("warn", fmt.Sprintf(
-		"connection to %s failed (%v); reconnecting in %s", logURL, err, delay))
+		"connection to %s failed (%s); reconnecting in %s", logURL, reason, delay))
 	return nil
 }

@@ -1,12 +1,14 @@
 package newsdataapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -89,16 +91,29 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
-// do is the workhorse: validate + encode params, build the URL with apikey,
-// execute with retries and backoff, map response → typed error or *Response.
+// do validates and encodes params, then sends the request (see send).
 func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Response, error) {
-	path, ok := endpoints[endpoint]
-	if !ok {
+	if _, ok := endpoints[endpoint]; !ok {
 		return nil, &NewsdataValidationError{Message: "unknown endpoint: " + endpoint}
 	}
 	values, err := validateAndEncode(endpoint, params)
 	if err != nil {
 		return nil, err
+	}
+	return c.send(ctx, endpoint, values)
+}
+
+// send is the workhorse: build the URL with apikey from already-validated
+// parameters, execute with retries and backoff, map response → typed error or
+// *Response.
+func (c *Client) send(ctx context.Context, endpoint string, validated url.Values) (*Response, error) {
+	path, ok := endpoints[endpoint]
+	if !ok {
+		return nil, &NewsdataValidationError{Message: "unknown endpoint: " + endpoint}
+	}
+	values := make(url.Values, len(validated)+1)
+	for k, v := range validated {
+		values[k] = append([]string(nil), v...)
 	}
 	values.Set("apikey", c.apiKey)
 
@@ -116,14 +131,16 @@ func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Respo
 
 		req, err := http.NewRequestWithContext(ctx, method, fullURL, nil)
 		if err != nil {
-			return nil, &NewsdataNetworkError{Err: err}
+			return nil, &NewsdataNetworkError{Err: redactURLError(err)}
 		}
 		req.Header.Set("Accept", "application/json")
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			// Don't retry on a cancelled context — the caller asked us to stop.
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			err = redactURLError(err)
+			// Don't retry once the caller's context is done — the caller asked
+			// us to stop. The client's own timeout (WithTimeout) is retried.
+			if ctx.Err() != nil {
 				return nil, &NewsdataNetworkError{Err: err}
 			}
 			lastErr = &NewsdataNetworkError{Err: err}
@@ -180,7 +197,7 @@ func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Respo
 		}
 
 		if status == http.StatusOK && parsed.Status == "success" &&
-			(len(parsed.Results) > 0 || resultsOptional[endpoint]) {
+			(hasResults(parsed.Results) || resultsOptional[endpoint]) {
 			if c.includeHeaders {
 				parsed.ResponseHeaders = resp.Header.Clone()
 			}
@@ -199,7 +216,9 @@ func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Respo
 			// exhausted API credits. Only the first two are worth retrying —
 			// waiting out the backoff cannot conjure more credits.
 			quotaError := quotaExhaustedError(body)
-			if quotaError != nil || attempt >= c.maxRetries {
+			// A Retry-After longer than the backoff cap is left to the caller.
+			waitTooLong := time.Duration(retryAfter)*time.Second > c.retryBackoffMax
+			if quotaError != nil || attempt >= c.maxRetries || waitTooLong {
 				rateLimitErr := &NewsdataRateLimitError{
 					NewsdataAPIError: &NewsdataAPIError{
 						StatusCode: 429, Message: message, ResponseBody: body,
@@ -211,11 +230,14 @@ func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Respo
 				}
 				return nil, rateLimitErr
 			}
-			wait := time.Duration(retryAfter) * time.Second
-			if wait <= 0 {
-				wait = c.backoff(attempt)
+			// Retry-After is in whole seconds: one second more keeps the retry
+			// from arriving just before the limit resets. Without a usable
+			// header, the exponential backoff applies.
+			wait := c.backoff(attempt)
+			if retryAfter > 0 || strings.TrimSpace(resp.Header.Get("Retry-After")) == "0" {
+				wait = time.Duration(retryAfter+1) * time.Second
 			}
-			c.log("warn", fmt.Sprintf("429 rate limit; sleeping %s", wait))
+			c.log("warn", fmt.Sprintf("429 rate limit (attempt %d/%d); sleeping %s", attempt, c.maxRetries, wait))
 			if !sleepCtx(ctx, wait) {
 				return nil, &NewsdataNetworkError{Err: ctx.Err()}
 			}
@@ -260,13 +282,33 @@ func (c *Client) do(ctx context.Context, endpoint string, params Params) (*Respo
 }
 
 // backoff returns the wait duration for the given attempt (1-indexed),
-// capped at retryBackoffMax.
+// capped at retryBackoffMax. A zero retryBackoff means no wait.
 func (c *Client) backoff(attempt int) time.Duration {
+	if c.retryBackoff <= 0 {
+		return 0
+	}
 	d := c.retryBackoff << (attempt - 1) // doubles each attempt
-	if d > c.retryBackoffMax || d <= 0 {
+	if d > c.retryBackoffMax || d <= 0 { // d <= 0: the shift overflowed
 		return c.retryBackoffMax
 	}
 	return d
+}
+
+// hasResults reports whether a success envelope carries results: present and
+// not JSON null (the API answers "results": null when its search fails).
+func hasResults(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// redactURLError removes the API key from the request URL that net/http
+// quotes in its errors (*url.Error), before the error is wrapped or logged.
+func redactURLError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = redactAPIKey(urlErr.URL)
+	}
+	return err
 }
 
 func (c *Client) log(level, msg string) {

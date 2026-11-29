@@ -108,12 +108,14 @@ func (c *Client) CountCryptoV2(ctx context.Context, params Params) (*Response, e
 // Registering an identical query twice answers HTTP 409; the existing id is in
 // the NewsdataAPIError's ResponseBody.
 func (c *Client) WebSocketRegister(ctx context.Context, params Params) (*Response, error) {
-	p := make(Params, len(params)+1)
-	for k, v := range params {
-		p[k] = v
+	// news_type names the feed; it is added after validation, so a rawQuery
+	// (which must be the only caller parameter) works too.
+	values, err := validateAndEncode(EndpointWebSocketRegister, params)
+	if err != nil {
+		return nil, err
 	}
-	p["news_type"] = wsNewsType
-	return c.do(ctx, EndpointWebSocketRegister, p)
+	values.Set("news_type", wsNewsType)
+	return c.send(ctx, EndpointWebSocketRegister, values)
 }
 
 // WebSocketFetch lists the account's registered real-time queries.
@@ -155,10 +157,12 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 		}
 	}
 
-	// Copy params so we can override "page" without mutating the caller's map.
-	req := make(Params, len(params)+1)
-	for k, v := range params {
-		req[k] = v
+	// Validated once: later pages only add the cursor (a rawQuery must stay the
+	// only caller parameter, so it cannot be validated again with it). The
+	// encoded copy leaves the caller's map untouched.
+	req, err := validateAndEncode(endpoint, params)
+	if err != nil {
+		return nil, err
 	}
 
 	var (
@@ -169,7 +173,7 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 	)
 
 	for {
-		resp, err := c.do(ctx, endpoint, req)
+		resp, err := c.send(ctx, endpoint, req)
 		if err != nil {
 			return nil, err
 		}
@@ -190,7 +194,7 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 		if nextPage == "" {
 			break
 		}
-		req["page"] = nextPage
+		req.Set("page", nextPage)
 		if !sleepCtx(ctx, c.paginationDelay) {
 			return nil, &NewsdataNetworkError{Err: ctx.Err()}
 		}
@@ -235,13 +239,15 @@ func (c *Client) Paginate(
 		}
 	}
 
-	req := make(Params, len(params)+1)
-	for k, v := range params {
-		req[k] = v
+	// Validated once, before the first page; later pages only add the cursor.
+	req, err := validateAndEncode(endpoint, params)
+	if err != nil {
+		yield(nil, err)
+		return err
 	}
 
 	for {
-		resp, err := c.do(ctx, endpoint, req)
+		resp, err := c.send(ctx, endpoint, req)
 		cont := yield(resp, err)
 		if err != nil {
 			return err
@@ -257,7 +263,7 @@ func (c *Client) Paginate(
 		if resp.NextPage == "" {
 			return nil
 		}
-		req["page"] = resp.NextPage
+		req.Set("page", resp.NextPage)
 		if !sleepCtx(ctx, c.paginationDelay) {
 			return &NewsdataNetworkError{Err: ctx.Err()}
 		}

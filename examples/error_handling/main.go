@@ -1,5 +1,4 @@
-// Typed error handling with errors.As — same pattern as the Python / Node
-// clients but using Go's idiomatic error chain.
+// Typed error handling with errors.As and Go's error chain.
 package main
 
 import (

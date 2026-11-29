@@ -132,6 +132,29 @@ func TestCountWithDatesAccepted(t *testing.T) {
 	}
 }
 
+func TestCountRawQueryMustCarryBothDates(t *testing.T) {
+	for _, tc := range []struct{ endpoint, raw, missing string }{
+		{"count", "q=x&from_date=2024-01-01", "to_date"},
+		{"crypto_count", "coin=btc", "from_date"},
+	} {
+		_, err := validateAndEncode(tc.endpoint, Params{"rawQuery": tc.raw})
+		var ve *NewsdataValidationError
+		if !errors.As(err, &ve) || ve.Param != tc.missing {
+			t.Errorf("%s %q: got %v, want a validation error for %s", tc.endpoint, tc.raw, err, tc.missing)
+		}
+	}
+}
+
+func TestCountRawQueryWithBothDatesAccepted(t *testing.T) {
+	got, err := validateAndEncode("market_count", Params{"rawQuery": "q=x&from_date=2024-01-01&to_date=2024-01-02"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("q") != "x" || got.Get("from_date") != "2024-01-01" || got.Get("to_date") != "2024-01-02" {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestRawQueryParsed(t *testing.T) {
 	got, err := validateAndEncode("latest", Params{"rawQuery": "q=foo&country=us"})
 	if err != nil {
