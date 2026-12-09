@@ -2,6 +2,7 @@ package newsdataapi
 
 import (
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -22,6 +23,42 @@ func TestBooleansAreCoercedToFlag(t *testing.T) {
 	}
 	if got.Get("full_content") != "1" || got.Get("image") != "0" {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestValueTypesDependOnParameter(t *testing.T) {
+	on, score := true, 0.5
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string // "" means a validation error is expected
+	}{
+		{"content", &on, "1"},
+		{"content", 1.0, ""},
+		{"size", "10", "10"},
+		{"size", 10.0, ""}, // what encoding/json yields for 10
+		{"sentiment_score", &score, "0.5"},
+		{"sentiment_score", true, ""},
+		{"q", []any{"a", "b"}, "a,b"},
+		{"q", true, ""},
+	} {
+		params := Params{tc.name: tc.value}
+		if tc.name == "sentiment_score" {
+			params["sentiment"] = "positive"
+		}
+		got, err := validateAndEncode("news_v2", params)
+		if tc.want == "" {
+			var ve *NewsdataValidationError
+			if !errors.As(err, &ve) || ve.Param != tc.name {
+				t.Errorf("%s = %#v: got %v, want a validation error", tc.name, tc.value, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s = %#v: unexpected error %v", tc.name, tc.value, err)
+		} else if got.Get(tc.name) != tc.want {
+			t.Errorf("%s = %#v: got %q, want %q", tc.name, tc.value, got.Get(tc.name), tc.want)
+		}
 	}
 }
 
@@ -95,6 +132,55 @@ func TestSentimentScoreRequiresSentiment(t *testing.T) {
 	var ve *NewsdataValidationError
 	if !errors.As(err, &ve) || ve.Param != "sentiment_score" {
 		t.Errorf("expected validation error for sentiment_score, got %v", err)
+	}
+}
+
+func TestSentimentScoreRejectsNonFiniteValues(t *testing.T) {
+	inf := math.Inf(1)
+	for _, value := range []any{
+		math.NaN(), math.Inf(1), math.Inf(-1), float32(math.NaN()), &inf,
+		"NaN", "Inf", "-Infinity",
+	} {
+		_, err := validateAndEncode("news_v2", Params{
+			"sentiment":       "positive",
+			"sentiment_score": value,
+		})
+		var ve *NewsdataValidationError
+		if !errors.As(err, &ve) || ve.Param != "sentiment_score" {
+			t.Errorf("sentiment_score = %#v: got %v, want a validation error", value, err)
+		}
+	}
+}
+
+func TestSentimentScoreStringMustBeAPlainDecimal(t *testing.T) {
+	for _, value := range []string{"0x1p-2", "0X1P0", "0x1_0p0", " 0.5", "1.5f", "1,5", ""} {
+		_, err := validateAndEncode("news_v2", Params{
+			"sentiment":       "positive",
+			"sentiment_score": value,
+		})
+		var ve *NewsdataValidationError
+		if !errors.As(err, &ve) || ve.Param != "sentiment_score" {
+			t.Errorf("sentiment_score = %q: got %v, want a validation error", value, err)
+		}
+	}
+	for _, value := range []string{"0.5", ".5", "-1", "5e-1", "1."} {
+		got, err := validateAndEncode("news_v2", Params{
+			"sentiment":       "positive",
+			"sentiment_score": value,
+		})
+		if err != nil || got.Get("sentiment_score") != value {
+			t.Errorf("sentiment_score = %q: got %v, %v; want it sent as is", value, got, err)
+		}
+	}
+}
+
+// The type error lists what a plain filter actually accepts.
+func TestStringParamTypeErrorNamesAcceptedTypes(t *testing.T) {
+	_, err := validateAndEncode("news_v2", Params{"q": true})
+	var ve *NewsdataValidationError
+	want := "q must be a string, []string, []any of strings, int, int64 or float64"
+	if !errors.As(err, &ve) || ve.Message != want {
+		t.Errorf("got %v, want message %q", err, want)
 	}
 }
 

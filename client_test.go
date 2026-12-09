@@ -270,6 +270,38 @@ func TestScrollAllHonorsMaxResults(t *testing.T) {
 	}
 }
 
+// A negative maxResults is rejected before any request; 0 still means no cap.
+func TestScrollAllRejectsNegativeMaxResults(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) < 3 {
+			_, _ = w.Write([]byte(`{"status":"success","nextPage":"p","results":[{"article_id":"1"},{"article_id":"2"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","results":[{"article_id":"3"}]}`))
+	}))
+	defer srv.Close()
+
+	c, _ := NewClient("key", WithBaseURL(srv.URL), WithPaginationDelay(0))
+	_, err := c.ScrollAll(context.Background(), EndpointLatest, Params{"q": "x"}, -1)
+	var ve *NewsdataValidationError
+	if !errors.As(err, &ve) || ve.Param != "maxResults" {
+		t.Errorf("ScrollAll(-1) = %v, want a *NewsdataValidationError for maxResults", err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 0 {
+		t.Fatalf("made %d requests for maxResults -1, want 0", n)
+	}
+
+	resp, err := c.ScrollAll(context.Background(), EndpointLatest, Params{"q": "x"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arts, _ := resp.Articles()
+	if n := atomic.LoadInt32(&calls); len(arts) != 5 || n != 3 {
+		t.Errorf("maxResults 0: %d articles in %d calls, want 5 in 3", len(arts), n)
+	}
+}
+
 func TestPaginateYieldsEachPage(t *testing.T) {
 	pages := [][]byte{
 		[]byte(`{"status":"success","nextPage":"p2","results":[{"title":"a","article_id":"1"}]}`),

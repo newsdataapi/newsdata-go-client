@@ -15,8 +15,9 @@ import (
 	"time"
 )
 
-// Endpoint name constants. These are also the strings ScrollAll and Paginate
-// accept for their `endpoint` argument.
+// Endpoint name constants. The news and count ones are also the strings
+// ScrollAll and Paginate accept for their `endpoint` argument; those helpers
+// reject the sources and WebSocket ones.
 const (
 	EndpointLatest      = "latest"
 	EndpointArchive     = "archive"
@@ -45,8 +46,9 @@ const (
 )
 
 // Client is the HTTP client for the Newsdata.io API. Construct with NewClient
-// and call the per-endpoint methods (Latest, Archive, ...) — those return a
-// *Response and any client-side validation error or API-mapped error.
+// and call the per-endpoint methods (NewsV2, MarketV2, CryptoV2, ..., or the
+// v1 Latest, Archive, ...) — those return a *Response and any client-side
+// validation error or API-mapped error.
 //
 // Client is safe for concurrent use by multiple goroutines.
 type Client struct {

@@ -20,8 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Module declares go 1.18; verify it still builds on the floor and on
-        # current stable.
+        # Module declares go 1.18; verify it still builds on that floor and on
+        # Go 1.21 to 1.23.
         go: ['1.18', '1.21', '1.22', '1.23']
     steps:
       - uses: actions/checkout@v4

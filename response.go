@@ -9,15 +9,20 @@ import (
 // Response is the top-level JSON envelope returned by every endpoint.
 //
 // `Results` is held as raw JSON because its type varies by endpoint:
-//   - news endpoints (latest, archive, crypto, market) return an array of articles;
-//   - the count endpoints return an aggregate object on the final page.
+//   - news endpoints (v2 news, market, crypto; v1 latest, archive, crypto,
+//     market) return an array of articles;
+//   - the v2 count endpoints return an array of per-interval counts, each
+//     with date_time and count, and the overall count in TotalResults;
+//   - the v1 count endpoints return one aggregate object when called without
+//     an interval, and an array of per-interval counts with one.
 //
-// Use the Articles() / ArticlesV2() / Aggregate() helpers to decode it into a
-// typed shape. Articles() decodes the v1 article layout, ArticlesV2() the v2
-// one; the real-time stream carries v2 articles.
+// Use the ArticlesV2() / Articles() / Aggregate() helpers to decode it into a
+// typed shape. ArticlesV2() decodes the v2 article layout, Articles() the v1
+// one; the real-time stream carries v2 articles. An array of per-interval
+// counts has no helper: unmarshal Results into your own type.
 //
-// v1 and v2 spell the envelope's total and cursor differently
-// (totalResults / nextPage vs total_results / next_page). UnmarshalJSON
+// v2 and v1 spell the envelope's total and cursor differently
+// (total_results / next_page vs totalResults / nextPage). UnmarshalJSON
 // accepts either, so TotalResults and NextPage are populated whichever
 // version answered and callers need not branch on it.
 type Response struct {
@@ -66,7 +71,9 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 }
 
 // Articles decodes Results as []Article. Returns nil, nil when Results is
-// empty or not an array (e.g. on a count endpoint's aggregate page).
+// empty or not an array (e.g. a v1 count called without an interval). A count
+// response's per-interval list is not articles: read it through Results, as
+// decoding it here yields one zero-valued Article per interval.
 func (r *Response) Articles() ([]Article, error) {
 	if len(r.Results) == 0 || r.Results[0] != '[' {
 		return nil, nil
@@ -80,7 +87,9 @@ func (r *Response) Articles() ([]Article, error) {
 
 // ArticlesV2 decodes Results as []ArticleV2, the article layout of API v2 and
 // of the real-time stream. Returns nil, nil when Results is empty or not an
-// array (e.g. on a count endpoint's aggregate page).
+// array (e.g. a v1 count called without an interval). A count response's
+// per-interval list is not articles: read it through Results, as decoding it
+// here yields one zero-valued ArticleV2 per interval.
 //
 // Use Articles() instead for the v1 endpoints, whose articles spell the same
 // data differently (link, pubDate, article_id).
@@ -95,8 +104,10 @@ func (r *Response) ArticlesV2() ([]ArticleV2, error) {
 	return out, nil
 }
 
-// Aggregate decodes Results as a map (the shape count endpoints return).
-// Returns nil, nil when Results is empty or not an object.
+// Aggregate decodes Results as a map: the shape the v1 count endpoints return
+// without an interval, and the shape of the WebSocketRegister response.
+// Returns nil, nil when Results is empty or not a JSON object, as on every v2
+// count response; read those through TotalResults and Results.
 func (r *Response) Aggregate() (map[string]any, error) {
 	if len(r.Results) == 0 || r.Results[0] != '{' {
 		return nil, nil

@@ -53,13 +53,14 @@ func TestWebSocketStreamsResponses(t *testing.T) {
 
 	ws := NewWebSocket(wsTestClient(t), WithWSBaseURL(url), WithWSReconnect(false))
 
-	var titles []string
+	var titles, ids []string
 	err := ws.Stream(context.Background(), "reg-1", func(r *Response) error {
-		arts, err := r.Articles()
+		arts, err := r.ArticlesV2()
 		if err != nil {
 			return err
 		}
 		titles = append(titles, arts[0].Title)
+		ids = append(ids, arts[0].ID)
 		if len(titles) == 2 {
 			return ErrStopStream
 		}
@@ -70,6 +71,9 @@ func TestWebSocketStreamsResponses(t *testing.T) {
 	}
 	if strings.Join(titles, ",") != "one,two" {
 		t.Errorf("titles = %v, want [one two]", titles)
+	}
+	if strings.Join(ids, ",") != "a1,a2" {
+		t.Errorf("ids = %v, want [a1 a2]", ids)
 	}
 }
 

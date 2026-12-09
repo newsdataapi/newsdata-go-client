@@ -1,6 +1,6 @@
 // A minimal example: fetch the latest news with a few filters.
 //
-//	NEWSDATA_API_KEY=<your key> go run ./examples/latest
+//	NEWSDATA_API_KEY=<your key> go run ./examples/news
 package main
 
 import (
@@ -24,7 +24,7 @@ func main() {
 	}
 
 	// Values may be a single string or a []string (sent comma-joined).
-	resp, err := client.Latest(context.Background(), newsdataapi.Params{
+	resp, err := client.NewsV2(context.Background(), newsdataapi.Params{
 		"q":        "bitcoin",
 		"country":  []string{"us", "gb"},
 		"language": "en",
@@ -33,11 +33,11 @@ func main() {
 		log.Fatal(err)
 	}
 
-	articles, err := resp.Articles()
+	articles, err := resp.ArticlesV2()
 	if err != nil {
 		log.Fatal(err)
 	}
 	for _, a := range articles {
-		fmt.Printf("- %s\n  %s\n", a.Title, a.Link)
+		fmt.Printf("- %s\n  %s\n", a.Title, a.URL)
 	}
 }

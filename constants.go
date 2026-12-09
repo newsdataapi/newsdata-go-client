@@ -105,8 +105,18 @@ var quotaExhaustedErrors = map[string]func(*NewsdataRateLimitError) error{
 	"RegistrationLimitExceeded": func(e *NewsdataRateLimitError) error { return e },
 }
 
-// Endpoints that require both from_date and to_date.
+// Endpoints that require both from_date and to_date: the v1 count endpoints
+// (the v2 ones do not).
 var requiresDateRange = setOf("count", "crypto_count", "market_count")
+
+// Endpoints ScrollAll and Paginate accept: the news and count endpoints. The
+// sources endpoints answer with one page, and the websocket ones manage
+// registrations, so neither is paged.
+var pageableEndpoints = setOf(
+	"latest", "archive", "crypto", "market", "count", "crypto_count",
+	"market_count", "news_v2", "market_v2", "crypto_v2", "count_news_v2",
+	"count_market_v2", "count_crypto_v2",
+)
 
 // Type-classified parameter sets (lowercase API names).
 var (

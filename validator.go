@@ -2,17 +2,30 @@ package newsdataapi
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // Params is the request payload for any endpoint method. Keys are case-
-// insensitive (the API normalises to lowercase, and so do we) and values may be
-// a string, a []string (comma-joined), a bool, an int, a float, or *bool /
-// *float64 if you need to distinguish "unset" from a zero value.
+// insensitive (the API normalises to lowercase, and so do we). The accepted
+// value types depend on the parameter:
+//
+//   - "size": int, int32, int64, or an integer string such as "10".
+//   - "sentiment_score": float64, float32, *float64, int, or a decimal string
+//     such as "0.5"; NaN and infinities are rejected.
+//   - the boolean flags ("content", "image", "video", "remove_duplicate", and
+//     v1's "full_content" and "removeduplicate"): bool, *bool, int 0/1, or one
+//     of the strings "1"/"true"/"yes"/"0"/"false"/"no"; sent as "1"/"0".
+//   - every other parameter: string, []string or []any of strings (sent
+//     comma-joined), int, int64, or float64.
+//
+// Any other type is a *NewsdataValidationError, so a float64 for size or a bool
+// for q is rejected. A nil value, a nil pointer included, means "not set".
 //
 // A few keys are interpreted specially and never sent to the API:
 //
@@ -23,11 +36,11 @@ import (
 // See the README for the per-endpoint accepted parameter list.
 type Params map[string]any
 
-// validateAndEncode validates parameters before a request is sent: it lowercases
-// keys, drops nil values (nil pointers included), enforces mutually-exclusive groups, the
-// sentiment_score-requires-sentiment rule, the from_date/to_date requirement on
-// count endpoints, and the size 1..50 bound. Lists are comma-joined; booleans
-// become "1"/"0".
+// validateAndEncode validates parameters before a request is sent: it
+// lowercases keys, drops nil values (nil pointers included), enforces
+// mutually-exclusive groups, the sentiment_score-requires-sentiment rule, the
+// from_date/to_date requirement on v1 count endpoints, and the size 1..50
+// bound. Lists are comma-joined; booleans become "1"/"0".
 //
 // Returns url-encoded values ready to be appended to the request URL.
 func validateAndEncode(endpoint string, params Params) (url.Values, error) {
@@ -126,7 +139,7 @@ func validateAndEncode(endpoint string, params Params) (url.Values, error) {
 	return out, nil
 }
 
-// requireDateRange checks that the count endpoints get both dates, whether
+// requireDateRange checks that the v1 count endpoints get both dates, whether
 // they are passed as parameters or inside rawQuery; present reports whether a
 // parameter has a value.
 func requireDateRange(endpoint string, present func(name string) bool) error {
@@ -220,23 +233,54 @@ func coerceInt(name string, value any) (string, error) {
 func coerceFloat(name string, value any) (string, error) {
 	switch v := value.(type) {
 	case float32:
+		if !isFinite(float64(v)) {
+			return "", nonFiniteError(name)
+		}
 		return strconv.FormatFloat(float64(v), 'f', -1, 32), nil
 	case float64:
+		if !isFinite(v) {
+			return "", nonFiniteError(name)
+		}
 		return strconv.FormatFloat(v, 'f', -1, 64), nil
 	case *float64:
 		if v == nil {
 			return "", &NewsdataValidationError{Param: name, Message: name + " must be a number"}
 		}
+		if !isFinite(*v) {
+			return "", nonFiniteError(name)
+		}
 		return strconv.FormatFloat(*v, 'f', -1, 64), nil
 	case int:
 		return strconv.Itoa(v), nil
 	case string:
-		if _, err := strconv.ParseFloat(v, 64); err != nil {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			return "", &NewsdataValidationError{Param: name, Message: name + " must be a number"}
+		}
+		if !isFinite(f) {
+			return "", nonFiniteError(name)
+		}
+		// ParseFloat also reads hex floats ("0x1p-2"), and the string is sent
+		// as is: accept only a plain decimal.
+		if !decimalPattern.MatchString(v) {
 			return "", &NewsdataValidationError{Param: name, Message: name + " must be a number"}
 		}
 		return v, nil
 	}
 	return "", &NewsdataValidationError{Param: name, Message: name + " must be a number"}
+}
+
+// decimalPattern matches a plain decimal number, optionally with an exponent.
+var decimalPattern = regexp.MustCompile(`^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$`)
+
+// isFinite reports whether f is neither NaN nor an infinity. A non-finite
+// sentiment_score is rejected rather than sent as "NaN" or "+Inf".
+func isFinite(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func nonFiniteError(name string) error {
+	return &NewsdataValidationError{Param: name, Message: name + " must be a finite number"}
 }
 
 func coerceString(name string, value any) (string, error) {
@@ -264,7 +308,7 @@ func coerceString(name string, value any) (string, error) {
 	}
 	return "", &NewsdataValidationError{
 		Param:   name,
-		Message: name + " must be a string or []string",
+		Message: name + " must be a string, []string, []any of strings, int, int64 or float64",
 	}
 }
 

@@ -22,14 +22,14 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Count endpoints require from_date and to_date.
+	// from_date and to_date are optional on the v2 count endpoints.
 	dates := newsdataapi.Params{
 		"from_date": "2024-01-01",
 		"to_date":   "2024-01-31",
 		"interval":  "day",
 	}
 
-	resp, err := client.Count(context.Background(), withMerge(dates, newsdataapi.Params{"q": "election"}))
+	resp, err := client.CountNewsV2(context.Background(), withMerge(dates, newsdataapi.Params{"q": "election"}))
 	if err == nil {
 		fmt.Println("count results:", string(resp.Results))
 		return
@@ -60,6 +60,7 @@ func main() {
 	default:
 		fmt.Println("unexpected:", err)
 	}
+	os.Exit(1) // the call failed: exit non-zero so a script or CI step sees it
 }
 
 func withMerge(a, b newsdataapi.Params) newsdataapi.Params {

@@ -13,11 +13,12 @@
 </div>
 
 Official Go client for the [Newsdata.io](https://newsdata.io) News API. Wraps
-every endpoint (`latest`, `archive`, `sources`, `crypto`, `market`, `count`,
-`crypto/count`, `market/count`) with client-side parameter validation,
-automatic retries with exponential backoff, scroll/paginate helpers, and a
-typed error hierarchy. Idiomatic Go: `context.Context`-aware, safe for
-concurrent use. The only external dependency is
+every API v2 endpoint (`news`, `market`, `crypto`, `sources`, `count/news`,
+`count/market`, `count/crypto`) and the v2 real-time WebSocket service, plus
+the v1 endpoints, with client-side parameter validation, automatic retries
+with exponential backoff, scroll/paginate helpers, and a typed error
+hierarchy. Idiomatic Go: `context.Context`-aware, safe for concurrent use. The
+only external dependency is
 [`gorilla/websocket`](https://github.com/gorilla/websocket), for the real-time
 stream.
 
@@ -49,7 +50,7 @@ func main() {
         log.Fatal(err)
     }
 
-    resp, err := client.Latest(context.Background(), newsdataapi.Params{
+    resp, err := client.NewsV2(context.Background(), newsdataapi.Params{
         "q":        "bitcoin",
         "country":  []string{"us", "gb"},
         "language": "en",
@@ -58,9 +59,9 @@ func main() {
         log.Fatal(err)
     }
 
-    articles, _ := resp.Articles()
+    articles, _ := resp.ArticlesV2()
     for _, a := range articles {
-        fmt.Println(a.Title, "-", a.Link)
+        fmt.Println(a.Title, "-", a.URL)
     }
 }
 ```
@@ -78,9 +79,9 @@ unchanged.
 | `client.MarketV2(ctx, params)` | `/2/market` | Market / financial news |
 | `client.CryptoV2(ctx, params)` | `/2/crypto` | Cryptocurrency news |
 | `client.SourcesV2(ctx, params)` | `/2/sources` | Available sources (single page) |
-| `client.CountNewsV2(ctx, params)` | `/2/count/news` | Aggregate news counts |
-| `client.CountMarketV2(ctx, params)` | `/2/count/market` | Aggregate market counts |
-| `client.CountCryptoV2(ctx, params)` | `/2/count/crypto` | Aggregate crypto counts |
+| `client.CountNewsV2(ctx, params)` | `/2/count/news` | News counts per time interval |
+| `client.CountMarketV2(ctx, params)` | `/2/count/market` | Market news counts per time interval |
+| `client.CountCryptoV2(ctx, params)` | `/2/count/crypto` | Crypto news counts per time interval |
 | `client.WebSocketRegister(ctx, params)` | `/2/websocket/register` | Register a real-time query |
 | `client.WebSocketFetch(ctx)` | `/2/websocket/fetch` | List registered queries |
 | `client.WebSocketDelete(ctx, id)` | `/2/websocket/delete` | Delete a registered query |
@@ -107,6 +108,18 @@ resp, err := client.NewsV2(ctx, newsdataapi.Params{
 })
 ```
 
+The Go type a value in `Params` may have depends on the parameter: `size`
+takes an `int`, `int32`, `int64` or an integer string such as `"10"`;
+`sentiment_score` a `float64`, `float32`, `*float64`, `int` or decimal string
+(NaN and infinities are rejected); the boolean flags a `bool`, `*bool`, an
+`int` 0/1 or a string such as `"true"` (see the booleans under Client-side
+validation below); every other parameter a `string`, a `[]string` or `[]any`
+of strings (sent comma-joined), an `int`, an `int64` or a `float64`. So a
+`float64` for `size` or a `bool` for `q` is a validation error. A `nil` value,
+a nil pointer included, means "not set".
+Parameter names are case-insensitive — `q_in_title` and `Q_IN_TITLE` are
+equivalent.
+
 The v2 envelope spells its total and cursor `total_results` / `next_page`
 where v1 spells them `totalResults` / `nextPage`. `Response` decodes either
 into `TotalResults` / `NextPage`, so `ScrollAll`, `Paginate` and your own code
@@ -122,7 +135,10 @@ real-time stream decode with `ArticlesV2()` and `ArticleV2`, while the v1
 endpoints keep `Articles()` and `Article`:
 
 ```go
-resp, _ := client.NewsV2(ctx, newsdataapi.Params{"q": "bitcoin"})
+resp, err := client.NewsV2(ctx, newsdataapi.Params{"q": "bitcoin"})
+if err != nil {
+    log.Fatal(err)
+}
 
 articles, err := resp.ArticlesV2()
 if err != nil {
@@ -160,56 +176,67 @@ apart from real data.
 
 | Method | Endpoint | Notes |
 |--------|----------|-------|
-| `client.Latest(ctx, params)` | `/1/latest` | Real-time news |
+| `client.Latest(ctx, params)` | `/1/latest` | Latest news |
 | `client.Archive(ctx, params)` | `/1/archive` | Historical news |
 | `client.Sources(ctx, params)` | `/1/sources` | Available sources (single page) |
 | `client.Crypto(ctx, params)` | `/1/crypto` | Cryptocurrency news |
 | `client.Market(ctx, params)` | `/1/market` | Market / financial news |
-| `client.Count(ctx, params)` | `/1/count` | Aggregate counts (requires `from_date`, `to_date`) |
-| `client.CryptoCount(ctx, params)` | `/1/crypto/count` | Aggregate crypto counts |
-| `client.MarketCount(ctx, params)` | `/1/market/count` | Aggregate market counts |
+| `client.Count(ctx, params)` | `/1/count` | News counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
+| `client.CryptoCount(ctx, params)` | `/1/crypto/count` | Crypto news counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
+| `client.MarketCount(ctx, params)` | `/1/market/count` | Market news counts: one total, or one per time interval with `interval` (requires `from_date`, `to_date`) |
 
 The real-time service is v2 only — there are no v1 WebSocket methods.
 
-v1 articles decode with `resp.Articles()`. On plans without the AI add-ons,
-`ai_tag`, `ai_region` and `ai_org` arrive as the API's notice string: the list
-fields are `StringList`, so the list then holds that single notice
-(`IsPlanNotice` recognises it), and `SentimentStats` — a `JSONObject` — is
-`nil`. A field the API does not send is `nil`.
-
-Every value in `Params` may be a `string`, a `[]string` (sent comma-joined),
-a `bool`, an `int`, a `float64`, or `*bool` / `*float64` if you need to
-distinguish "unset" from a zero value. Parameter names are case-insensitive —
-`qInTitle` and `qintitle` are equivalent.
+v1 articles decode with `resp.Articles()` into `Article`. A plan-withheld list
+field holds the single notice string, as above; `SentimentStats` is then `nil`.
 
 ## Pagination
 
-Two helpers; both take an endpoint constant (`EndpointLatest`, `EndpointArchive`, …):
+Two helpers, for the news and count endpoints; both take an endpoint constant
+(`EndpointNewsV2`, `EndpointMarketV2`, `EndpointCryptoV2`,
+`EndpointCountNewsV2`, …; the v1 news and count constants such as
+`EndpointLatest` work too). Any other endpoint — `EndpointSources`,
+`EndpointSourcesV2`, the WebSocket constants or an unknown string — returns a
+`*NewsdataValidationError` before any request, with a message such as
+`ScrollAll is not supported for the sources_v2 endpoint`. `ScrollAll`'s last
+argument caps the merged results (`0` means no cap); a negative cap is a
+`*NewsdataValidationError` too. `Paginate` passes every error it returns to
+`yield` first, so the callback sees it too:
 
 ```go
-// 1) ScrollAll: follow nextPage cursors, return one merged Response.
-all, err := client.ScrollAll(ctx, newsdataapi.EndpointLatest,
+// 1) ScrollAll: follow next_page cursors, return one merged Response.
+all, err := client.ScrollAll(ctx, newsdataapi.EndpointNewsV2,
     newsdataapi.Params{"q": "news"}, 200)
+if err != nil {
+    log.Fatal(err)
+}
 
-articles, _ := all.Articles() // all 200 in one slice
+articles, err := all.ArticlesV2() // up to 200 in one slice
+if err != nil {
+    log.Fatal(err)
+}
+process(articles)
 
 // 2) Paginate: callback per page. Return false from yield to stop early.
-err = client.Paginate(ctx, newsdataapi.EndpointLatest,
+err = client.Paginate(ctx, newsdataapi.EndpointNewsV2,
     newsdataapi.Params{"q": "news"},
     func(page *newsdataapi.Response, err error) bool {
         if err != nil {
             return false
         }
-        arts, _ := page.Articles()
+        arts, _ := page.ArticlesV2()
         process(arts)
         return true
     })
+if err != nil {
+    log.Fatal(err)
+}
 ```
 
 ## Raw query
 
 ```go
-resp, err := client.Latest(ctx, newsdataapi.Params{
+resp, err := client.NewsV2(ctx, newsdataapi.Params{
     "rawQuery": "q=bitcoin&country=us&language=en",
 })
 ```
@@ -226,19 +253,19 @@ Before any request leaves the process, parameters are validated and a typed
 `*NewsdataValidationError` is returned (no API quota spent) when:
 
 - a parameter is not accepted by that endpoint;
-- mutually-exclusive parameters are set together — version 1:
-  `q`/`qInTitle`/`qInMeta`, `country`/`excludecountry`,
-  `category`/`excludecategory`, `language`/`excludelanguage`,
-  `domain`/`domainurl`/`excludedomain`/`excludedomainurl`; version 2:
-  `q`/`q_in_title`/`q_in_meta`, `country`/`exclude_country`,
-  `category`/`exclude_category`, `language`/`exclude_language`,
-  `source_url`/`exclude_source_url`;
+- mutually-exclusive parameters are set together — `q`/`q_in_title`/`q_in_meta`,
+  `country`/`exclude_country`, `category`/`exclude_category`,
+  `language`/`exclude_language`, `source_url`/`exclude_source_url` (the v1
+  spellings are grouped the same way, with
+  `domain`/`domainurl`/`excludedomain`/`excludedomainurl` as one group);
 - `size` is outside 1–50;
 - `sentiment_score` is set without `sentiment`;
-- a count endpoint is missing `from_date` or `to_date`.
+- `sentiment_score` is NaN or infinite;
+- a v1 count method (`Count`, `CryptoCount`, `MarketCount`) is missing
+  `from_date` or `to_date`; on the v2 count methods both are optional.
 
-Booleans for `full_content`, `image`, `video`, `removeduplicate`, and the
-version 2 `content` and `remove_duplicate` are coerced to `"1"`/`"0"`. A `nil`
+Booleans for `content`, `image`, `video` and `remove_duplicate` (and the v1
+`full_content` and `removeduplicate`) are coerced to `"1"`/`"0"`. A `nil`
 value — a nil pointer such as `(*bool)(nil)` included — means the parameter is
 not set.
 
@@ -252,8 +279,17 @@ resp, err := client.WebSocketRegister(ctx, newsdataapi.Params{
     "q":        "bitcoin",
     "language": "en",
 })
-agg, _ := resp.Aggregate()
-registrationID := agg["registration_id"].(string)
+if err != nil {
+    log.Fatal(err)
+}
+agg, err := resp.Aggregate()
+if err != nil {
+    log.Fatal(err)
+}
+registrationID, ok := agg["registration_id"].(string)
+if !ok {
+    log.Fatal("the response carries no registration_id")
+}
 ```
 
 `WebSocketRegister` takes the same filter names as `NewsV2` (`q`, `q_in_title`,
@@ -334,7 +370,8 @@ All connection options are functional:
 
 ```go
 ws := newsdataapi.NewWebSocket(client,
-    newsdataapi.WithWSBaseURL("wss://ws.newsdata.io/ws/event"), // staging / self-hosted
+    // Production default; change it only for a staging or self-hosted server.
+    newsdataapi.WithWSBaseURL("wss://ws.newsdata.io/ws/event"),
     newsdataapi.WithWSReconnect(true),                          // default true
     newsdataapi.WithWSReconnectDelay(time.Second, 30*time.Second), // first delay, cap
     newsdataapi.WithWSHandshakeTimeout(10*time.Second),         // 0 disables
@@ -410,7 +447,7 @@ client, err := newsdataapi.NewClient(apiKey,
 ```
 
 `WithBaseURL` takes the API root **without** a version segment; the default is
-`https://newsdata.io/api` and the client adds `/1/…` or `/2/…` itself. Before
+`https://newsdata.io/api` and the client adds `/2/…` or `/1/…` itself. Before
 v0.3.0 it included the version, so drop the trailing `/1/` if you override it.
 
 Retries cover network errors (the client's own `WithTimeout` included), HTTP

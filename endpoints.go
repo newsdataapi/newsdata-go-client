@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 )
 
-// Latest fetches real-time news. GET /1/latest.
+// Latest fetches the latest news. GET /1/latest.
 func (c *Client) Latest(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointLatest, params)
 }
@@ -31,19 +31,22 @@ func (c *Client) Market(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointMarket, params)
 }
 
-// Count fetches aggregate news counts for a date range. GET /1/count.
+// Count fetches news counts for a date range: one total, or one count per
+// time interval when params sets "interval". GET /1/count.
 // Requires "from_date" and "to_date" in params.
 func (c *Client) Count(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointCount, params)
 }
 
-// CryptoCount fetches aggregate crypto counts. GET /1/crypto/count.
+// CryptoCount fetches crypto news counts: one total, or one count per time
+// interval when params sets "interval". GET /1/crypto/count.
 // Requires "from_date" and "to_date" in params.
 func (c *Client) CryptoCount(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointCryptoCount, params)
 }
 
-// MarketCount fetches aggregate market counts. GET /1/market/count.
+// MarketCount fetches market news counts: one total, or one count per time
+// interval when params sets "interval". GET /1/market/count.
 // Requires "from_date" and "to_date" in params.
 func (c *Client) MarketCount(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointMarketCount, params)
@@ -81,17 +84,19 @@ func (c *Client) SourcesV2(ctx context.Context, params Params) (*Response, error
 	return c.do(ctx, EndpointSourcesV2, params)
 }
 
-// CountNewsV2 fetches aggregate news counts. GET /2/count/news.
+// CountNewsV2 fetches news counts per time interval. GET /2/count/news.
 func (c *Client) CountNewsV2(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointCountNewsV2, params)
 }
 
-// CountMarketV2 fetches aggregate market counts. GET /2/count/market.
+// CountMarketV2 fetches market news counts per time interval.
+// GET /2/count/market.
 func (c *Client) CountMarketV2(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointCountMarketV2, params)
 }
 
-// CountCryptoV2 fetches aggregate crypto counts. GET /2/count/crypto.
+// CountCryptoV2 fetches crypto news counts per time interval.
+// GET /2/count/crypto.
 func (c *Client) CountCryptoV2(ctx context.Context, params Params) (*Response, error) {
 	return c.do(ctx, EndpointCountCryptoV2, params)
 }
@@ -124,8 +129,8 @@ func (c *Client) WebSocketRegister(ctx context.Context, params Params) (*Respons
 // Results is a JSON array with one entry per query, each carrying its
 // registration_id, the filters it was registered with (query), how many
 // devices are streaming it now (active_clients) and when one last connected
-// (last_used, UTC). Unmarshal Results into your own type — Articles() is for
-// the news endpoints.
+// (last_used, UTC). Unmarshal Results into your own type — ArticlesV2() and
+// Articles() are for the news endpoints.
 func (c *Client) WebSocketFetch(ctx context.Context) (*Response, error) {
 	return c.do(ctx, EndpointWebSocketFetch, nil)
 }
@@ -141,19 +146,31 @@ func (c *Client) WebSocketDelete(ctx context.Context, registrationID string) (*R
 	return c.do(ctx, EndpointWebSocketDelete, Params{"registration_id": registrationID})
 }
 
-// ScrollAll follows nextPage cursors and returns one merged Response, capped
-// at maxResults articles (0 = no cap, follow until exhaustion).
+// ScrollAll follows next_page cursors (nextPage in v1) and returns one merged
+// Response, capped at maxResults results (0 = no cap, follow until
+// exhaustion; a negative maxResults is a *NewsdataValidationError before any
+// request).
 //
-// For news endpoints, Results is the concatenation of every page's results.
-// For count endpoints (where the final page returns an aggregate object), the
-// aggregate is placed in the returned Response as Results and the article
-// arrays are concatenated separately (see Articles() / Aggregate()).
+// On the news endpoints, Results is every page's articles concatenated. On
+// the count endpoints that answer with per-interval counts (every v2 count,
+// and a v1 count called with an interval), Results is every page's counts
+// concatenated and maxResults caps their number; on a v2 count, TotalResults
+// is the overall count. A v1 count called without an interval answers with
+// one object, returned as Results (see Aggregate()).
 //
-// endpoint must be one of the Endpoint* constants. Sources is not supported.
+// endpoint must be one of the news or count Endpoint* constants
+// (EndpointLatest, EndpointNewsV2, EndpointCountNewsV2, ...). Any other
+// endpoint, sources and WebSocket included, is a *NewsdataValidationError
+// before any request.
 func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, maxResults int) (*Response, error) {
-	if endpoint == EndpointSources || endpoint == EndpointSourcesV2 {
+	if !pageableEndpoints[endpoint] {
 		return nil, &NewsdataValidationError{
-			Message: "ScrollAll is not supported for the sources endpoint",
+			Message: "ScrollAll is not supported for the " + endpoint + " endpoint",
+		}
+	}
+	if maxResults < 0 {
+		return nil, &NewsdataValidationError{
+			Param: "maxResults", Message: "must not be negative (0 means no cap)",
 		}
 	}
 
@@ -181,7 +198,7 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 		total = resp.TotalResults
 
 		// News pages: Results is an array → split and append items.
-		// Count final page: Results is an object → keep as-is in lastResp.
+		// Object results (a v1 count without interval) stay as-is in lastResp.
 		if items, err := splitJSONArray(resp.Results); err == nil && items != nil {
 			merged = append(merged, items...)
 		}
@@ -213,7 +230,7 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 		}
 		out.Results = joined
 	} else if lastResp != nil {
-		// No array results were accumulated — e.g. count endpoint's aggregate.
+		// No array items were accumulated, e.g. a v1 count without interval.
 		out.Results = lastResp.Results
 	}
 	if c.includeHeaders && lastResp != nil {
@@ -226,17 +243,22 @@ func (c *Client) ScrollAll(ctx context.Context, endpoint string, params Params, 
 // false from yield to stop early; the function returns the error yield was
 // called with (if any) or nil on clean completion.
 //
-// endpoint must be one of the Endpoint* constants. Sources is not supported.
+// endpoint must be one of the news or count Endpoint* constants
+// (EndpointLatest, EndpointNewsV2, EndpointCountNewsV2, ...). Any other
+// endpoint, sources and WebSocket included, is a *NewsdataValidationError
+// before any request.
 func (c *Client) Paginate(
 	ctx context.Context,
 	endpoint string,
 	params Params,
 	yield func(*Response, error) bool,
 ) error {
-	if endpoint == EndpointSources || endpoint == EndpointSourcesV2 {
-		return &NewsdataValidationError{
-			Message: "Paginate is not supported for the sources endpoint",
+	if !pageableEndpoints[endpoint] {
+		err := &NewsdataValidationError{
+			Message: "Paginate is not supported for the " + endpoint + " endpoint",
 		}
+		yield(nil, err)
+		return err
 	}
 
 	// Validated once, before the first page; later pages only add the cursor.
@@ -255,8 +277,8 @@ func (c *Client) Paginate(
 		if !cont {
 			return nil
 		}
-		// On count endpoints the final page returns an object (not an array).
-		// Stop after yielding it.
+		// A v1 count without interval returns an object (not an array) and has
+		// no further page. Stop after yielding it.
 		if resp.Results != nil && len(resp.Results) > 0 && resp.Results[0] == '{' {
 			return nil
 		}
@@ -265,7 +287,9 @@ func (c *Client) Paginate(
 		}
 		req.Set("page", resp.NextPage)
 		if !sleepCtx(ctx, c.paginationDelay) {
-			return &NewsdataNetworkError{Err: ctx.Err()}
+			err := &NewsdataNetworkError{Err: ctx.Err()}
+			yield(nil, err)
+			return err
 		}
 	}
 }

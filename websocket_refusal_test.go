@@ -219,13 +219,14 @@ func TestWebSocketASlowCallbackDoesNotDropAHealthyConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var titles []string
+	var titles, ids []string
 	err := ws.Stream(ctx, "reg-1", func(r *Response) error {
-		arts, err := r.Articles()
+		arts, err := r.ArticlesV2()
 		if err != nil {
 			return err
 		}
 		titles = append(titles, arts[0].Title)
+		ids = append(ids, arts[0].ID)
 		if arts[0].Title == "first" {
 			time.Sleep(500 * time.Millisecond) // longer than ping interval + pong timeout
 			return nil
@@ -237,6 +238,9 @@ func TestWebSocketASlowCallbackDoesNotDropAHealthyConnection(t *testing.T) {
 	}
 	if got := strings.Join(titles, ","); got != "first,second" {
 		t.Errorf("titles = %s, want first,second", got)
+	}
+	if got := strings.Join(ids, ","); got != "a1,a2" {
+		t.Errorf("ids = %s, want a1,a2", got)
 	}
 	if n := atomic.LoadInt32(&attempts); n != 1 {
 		t.Errorf("connected %d times; a slow callback must not cause a reconnect", n)
