@@ -123,11 +123,11 @@ func (r *Response) Aggregate() (map[string]any, error) {
 // snake_case JSON tags to match the API; AI-enriched fields (ai_*) are set on
 // articles where the platform produced them and are otherwise empty.
 //
-// On plans without the AI add-ons the API sends a plain notice string in place
-// of ai_tag, ai_region and ai_org: the list then holds that one notice
-// (IsPlanNotice recognises it), and SentimentStats is nil. List fields are
-// StringList, which also accepts such a single string; a field the API does
-// not send is nil.
+// The API sends a plain notice string in place of a field the plan does not
+// include: ai_region and ai_org outside the Corporate plan, ai_summary and
+// content on plans without them. A list field then holds that one notice
+// (IsPlanNotice recognises it). List fields are StringList, which also accepts
+// such a single string; a field the API does not send is nil.
 //
 // v2 renamed and regrouped these fields; see ArticleV2.
 type Article struct {

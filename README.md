@@ -168,9 +168,11 @@ for _, a := range articles {
 | `FetchedAt`, `Duplicate`, `Coin`, `MarketID` | `FetchedAt`, `Duplicate`, `Coin`, `MarketID` |
 
 A field your plan does not include arrives as the API's notice string in place
-of the data (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it — a list
-field holds the single notice — and `newsdataapi.IsPlanNotice(value)` tells it
-apart from real data.
+of the data: `AI.Region` and `AI.Organization` outside the Corporate plan
+(`"ONLY AVAILABLE IN CORPORATE PLANS"`), and `AI.Summary` and `Content` on
+plans without them (`"ONLY AVAILABLE IN PAID PLANS"`). Decoding tolerates it —
+a list field holds the single notice — and `newsdataapi.IsPlanNotice(value)`
+tells it apart from real data.
 
 ### v1
 
@@ -188,7 +190,7 @@ apart from real data.
 The real-time service is v2 only — there are no v1 WebSocket methods.
 
 v1 articles decode with `resp.Articles()` into `Article`. A plan-withheld list
-field holds the single notice string, as above; `SentimentStats` is then `nil`.
+field holds the single notice string, as above.
 
 ## Pagination
 

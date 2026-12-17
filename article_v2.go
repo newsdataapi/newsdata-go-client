@@ -13,11 +13,10 @@ const planNoticePrefix = "ONLY AVAILABLE IN"
 
 // IsPlanNotice reports whether a value is the API's "not in your plan" notice
 // rather than real data. The API sends that notice in the field itself, so a
-// withheld list field arrives as one notice string and a withheld sentiment
-// carries it in Label:
+// withheld list field arrives as one notice string:
 //
-//	if len(a.Country) == 1 && newsdataapi.IsPlanNotice(a.Country[0]) {
-//	    // the plan does not include country tagging
+//	if len(a.AI.Region) == 1 && newsdataapi.IsPlanNotice(a.AI.Region[0]) {
+//	    // the plan does not include AI region (Corporate plan only)
 //	}
 func IsPlanNotice(value string) bool {
 	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(value)), planNoticePrefix)
@@ -26,9 +25,10 @@ func IsPlanNotice(value string) bool {
 // StringList is a list of strings that also decodes from a single JSON string.
 //
 // Most v2 list fields (Country, Keyword, AI.Tag, ...) are arrays, but the API
-// replaces the whole field with one "not in your plan" notice string when the
-// plan does not include it. Decoding into []string would fail on that; this
-// type yields a one-element list instead, which IsPlanNotice recognises.
+// replaces a field the plan does not include (such as AI.Region outside the
+// Corporate plan) with one "not in your plan" notice string. Decoding into
+// []string would fail on that; this type yields a one-element list instead,
+// which IsPlanNotice recognises.
 type StringList []string
 
 // UnmarshalJSON accepts a JSON array of strings, a single JSON string, or null.
@@ -132,9 +132,8 @@ type ArticleV2Sentiment struct {
 	Score map[string]float64 `json:"score,omitempty"`
 }
 
-// UnmarshalJSON accepts the sentiment object or, when the plan does not
-// include sentiment, the bare notice string the API sends in its place (which
-// lands in Label, where IsPlanNotice recognises it).
+// UnmarshalJSON accepts the sentiment object or a bare notice string sent in
+// its place (which lands in Label, where IsPlanNotice recognises it).
 func (s *ArticleV2Sentiment) UnmarshalJSON(data []byte) error {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "null" || trimmed == "" {
