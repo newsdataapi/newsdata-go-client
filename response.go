@@ -105,7 +105,8 @@ func (r *Response) ArticlesV2() ([]ArticleV2, error) {
 }
 
 // Aggregate decodes Results as a map: the shape the v1 count endpoints return
-// without an interval, and the shape of the WebSocketRegister response.
+// without an interval, and the shape of the WebSocketRegisterNews and
+// WebSocketRegisterMarket responses.
 // Returns nil, nil when Results is empty or not a JSON object, as on every v2
 // count response; read those through TotalResults and Results.
 func (r *Response) Aggregate() (map[string]any, error) {

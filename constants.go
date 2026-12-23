@@ -12,9 +12,6 @@ const baseURL = "https://newsdata.io/api/"
 // Real-time WebSocket defaults (see WebSocket / NewWebSocket).
 const (
 	wsBaseURL = "wss://ws.newsdata.io/ws/event"
-	// wsNewsType is the feed a registered query matches against; only news
-	// so far.
-	wsNewsType = "news"
 	// wsPolicyViolation is the close code the server uses for a permanent
 	// rejection (bad key, unknown registration_id, quota exhausted, ...).
 	wsPolicyViolation          = 1008
@@ -61,21 +58,26 @@ var endpoints = map[string]string{
 	"count_market_v2": "2/count/market",
 	"count_crypto_v2": "2/count/crypto",
 	// The real-time service is v2 only.
-	"websocket_register": "2/websocket/register",
-	"websocket_fetch":    "2/websocket/fetch",
-	"websocket_delete":   "2/websocket/delete",
+	"websocket_register_news":   "2/websocket/register/news",
+	"websocket_register_market": "2/websocket/register/market",
+	"websocket_fetch":           "2/websocket/fetch",
+	"websocket_delete":          "2/websocket/delete",
 }
 
 // HTTP method per endpoint; anything absent is a GET.
 var endpointMethods = map[string]string{
-	"websocket_register": http.MethodPost,
-	"websocket_delete":   http.MethodDelete,
+	"websocket_register_news":   http.MethodPost,
+	"websocket_register_market": http.MethodPost,
+	"websocket_delete":          http.MethodDelete,
 }
 
 // The websocket management endpoints answer with a success envelope that may
 // carry no `results` field at all, so they are exempt from the results-present
 // check `do` applies to the news endpoints.
-var resultsOptional = setOf("websocket_register", "websocket_fetch", "websocket_delete")
+var resultsOptional = setOf(
+	"websocket_register_news", "websocket_register_market", "websocket_fetch",
+	"websocket_delete",
+)
 
 // Error codes on a 429 that waiting cannot fix, so they are never retried.
 // ApiLimitExceeded and ApiKeyLimitExceeded mean the API credits are exhausted
@@ -264,16 +266,23 @@ var filters = map[string]map[string]bool{
 	),
 	// Real-time query registration. The real-time service is v2 only, so these
 	// are the v2 filter names. No date or paging filters apply — a registered
-	// query matches news as it is published. `news_type` is not accepted from
-	// the caller: WebSocketRegister adds it after validation (so it also works
-	// with rawQuery).
-	"websocket_register": setOf(
+	// query matches news as it is published.
+	"websocket_register_news": setOf(
 		"q", "q_in_title", "q_in_meta", "country", "exclude_country",
 		"category", "exclude_category", "language", "exclude_language",
 		"source_url", "exclude_source_url", "source_priority", "timezone",
 		"content", "image", "video", "remove_duplicate", "tag", "sentiment",
 		"sentiment_score", "region", "organization", "creator", "datatype",
 		"exclude_field",
+	),
+	// Market query registration (WebSocketRegisterMarket): the news list minus
+	// category, exclude_category and region, plus market_id.
+	"websocket_register_market": setOf(
+		"q", "q_in_title", "q_in_meta", "country", "exclude_country",
+		"language", "exclude_language", "source_url", "exclude_source_url",
+		"source_priority", "timezone", "content", "image", "video",
+		"remove_duplicate", "tag", "sentiment", "sentiment_score",
+		"organization", "market_id", "creator", "datatype", "exclude_field",
 	),
 	"websocket_fetch":  setOf(),
 	"websocket_delete": setOf("registration_id"),

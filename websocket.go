@@ -17,9 +17,12 @@ import (
 // The real-time service is part of API v2, so registrations take the v2 filter
 // names and responses carry the v2 envelope and article layout.
 //
-// Register the query first with Client.WebSocketRegister (or list existing
+// Register the query first with Client.WebSocketRegisterNews, or with
+// Client.WebSocketRegisterMarket for financial-market news (or list existing
 // ones with Client.WebSocketFetch), then pass its registration_id to Stream.
-// Streamed articles use the v2 layout, so decode them with ArticlesV2:
+// Streamed articles use the v2 layout, so decode them with ArticlesV2; a
+// market registration's articles have MarketID and Ticker set and no Category
+// or AI.Region:
 //
 //	ws := newsdataapi.NewWebSocket(client)
 //	err := ws.Stream(ctx, registrationID, func(resp *newsdataapi.Response) error {
@@ -126,10 +129,26 @@ func NewWebSocket(client *Client, opts ...WSOption) *WebSocket {
 	return w
 }
 
-// Register registers a real-time query, delegating to the wrapped Client. See
-// Client.WebSocketRegister.
+// RegisterNews registers a real-time news query, delegating to the wrapped
+// Client. See Client.WebSocketRegisterNews.
+func (w *WebSocket) RegisterNews(ctx context.Context, params Params) (*Response, error) {
+	return w.client.WebSocketRegisterNews(ctx, params)
+}
+
+// RegisterMarket registers a real-time financial-market query, delegating to
+// the wrapped Client; it needs market access on the plan. See
+// Client.WebSocketRegisterMarket.
+func (w *WebSocket) RegisterMarket(ctx context.Context, params Params) (*Response, error) {
+	return w.client.WebSocketRegisterMarket(ctx, params)
+}
+
+// Register registers a real-time news query, delegating to the wrapped
+// Client. It takes exactly the parameters of RegisterNews.
+//
+// Deprecated: Use RegisterNews instead, or RegisterMarket for market news.
+// Register will be removed in a future release.
 func (w *WebSocket) Register(ctx context.Context, params Params) (*Response, error) {
-	return w.client.WebSocketRegister(ctx, params)
+	return w.client.WebSocketRegisterNews(ctx, params)
 }
 
 // Fetch lists the account's registered real-time queries, delegating to the
@@ -195,12 +214,12 @@ func newRefusal(data []byte) *refusal {
 // rejection, else nil (the caller then treats it as transient and reconnects).
 //
 // On a refusal the server accepts the handshake, sends one error response and
-// closes with code 1008: a bad apikey or unknown registration_id
-// (Unauthorized, InvalidRequest), exhausted credits (ApiLimitExceeded,
-// ApiKeyLimitExceeded), or too many devices on one registration_id
-// (DeviceLimitExceeded); the close reason is that bare code. Every other close
-// code — 1011 (server error), 1013 (this client read too slowly) — is
-// transient and reconnects.
+// closes with code 1008: a bad apikey, an unknown registration_id or a market
+// registration on a plan without market access (Unauthorized,
+// InvalidRequest), exhausted credits (ApiLimitExceeded, ApiKeyLimitExceeded),
+// or too many devices on one registration_id (DeviceLimitExceeded); the close
+// reason is that bare code. Every other close code — 1011 (server error), 1013
+// (this client read too slowly) — is transient and reconnects.
 //
 // The handshake-status check below is defensive: the server never rejects the
 // handshake itself, but a proxy in front of it might.
@@ -263,7 +282,8 @@ func transientError(err error, resp *http.Response, ref *refusal) *NewsdataWebSo
 
 // Stream connects and calls fn with each response as it arrives. Responses
 // carry status, total_results and results — decoded into Status, TotalResults
-// and Results — and their articles use the v2 layout.
+// and Results — and their articles use the v2 layout (the MarketV2 one, with
+// MarketID and Ticker, for a market registration).
 //
 // Stream blocks until ctx is cancelled, fn returns an error, or — with
 // reconnect disabled — the connection drops. Cancelling ctx returns

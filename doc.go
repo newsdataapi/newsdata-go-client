@@ -5,8 +5,9 @@
 // typed error hierarchy:
 //
 //   - v2: NewsV2, MarketV2, CryptoV2, SourcesV2, CountNewsV2, CountMarketV2,
-//     CountCryptoV2, plus the real-time service (WebSocketRegister,
-//     WebSocketFetch, WebSocketDelete and WebSocket.Stream), which is v2 only;
+//     CountCryptoV2, plus the real-time service (WebSocketRegisterNews,
+//     WebSocketRegisterMarket, WebSocketFetch, WebSocketDelete and
+//     WebSocket.Stream), which is v2 only;
 //   - v1: Latest, Archive, Sources, Crypto, Market, Count, CryptoCount,
 //     MarketCount.
 //

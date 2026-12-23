@@ -101,36 +101,61 @@ func (c *Client) CountCryptoV2(ctx context.Context, params Params) (*Response, e
 	return c.do(ctx, EndpointCountCryptoV2, params)
 }
 
-// WebSocketRegister registers a real-time query. POST /2/websocket/register.
+// WebSocketRegisterNews registers a real-time news query.
+// POST /2/websocket/register/news.
 //
 // The real-time service is v2 only, so params takes the same filter names as
 // NewsV2 (q, q_in_title, country, exclude_country, source_url, content,
 // exclude_field, timezone, ...); the date, paging and sorting filters, id and
-// url do not apply to a standing query. The new query's registration_id is in
-// the response results — pass it to WebSocket.Stream to receive the matching
-// articles.
+// url do not apply to a standing query. The streamed articles use the NewsV2
+// layout. The new query's registration_id is in the response results — pass
+// it to WebSocket.Stream to receive the matching articles.
 //
 // Registering an identical query twice answers HTTP 409; the existing id is in
 // the NewsdataAPIError's ResponseBody.
+//
+// Replaces the deprecated WebSocketRegister.
+func (c *Client) WebSocketRegisterNews(ctx context.Context, params Params) (*Response, error) {
+	return c.do(ctx, EndpointWebSocketRegisterNews, params)
+}
+
+// WebSocketRegisterMarket registers a real-time query for financial-market
+// news. POST /2/websocket/register/market.
+//
+// It needs market access on the plan; without it the server answers HTTP 403,
+// returned as *NewsdataAuthError. params takes the MarketV2 filter names that
+// apply to a standing query, market_id included (listing ids such as
+// "aapl-us-vy"); category, exclude_category and region are not accepted and
+// return a *NewsdataValidationError before any request. The streamed articles
+// use the MarketV2 layout: ArticleV2.MarketID and ArticleV2.Ticker are set,
+// Category and AI.Region are empty. The new query's registration_id is in the
+// response results; an identical query answers HTTP 409 as on
+// WebSocketRegisterNews.
+func (c *Client) WebSocketRegisterMarket(ctx context.Context, params Params) (*Response, error) {
+	return c.do(ctx, EndpointWebSocketRegisterMarket, params)
+}
+
+// WebSocketRegister registers a real-time news query.
+// POST /2/websocket/register/news.
+//
+// It takes exactly the parameters of WebSocketRegisterNews and registers the
+// same news query.
+//
+// Deprecated: Use WebSocketRegisterNews instead, or WebSocketRegisterMarket
+// for market news. WebSocketRegister will be removed in a future release.
 func (c *Client) WebSocketRegister(ctx context.Context, params Params) (*Response, error) {
-	// news_type names the feed; it is added after validation, so a rawQuery
-	// (which must be the only caller parameter) works too.
-	values, err := validateAndEncode(EndpointWebSocketRegister, params)
-	if err != nil {
-		return nil, err
-	}
-	values.Set("news_type", wsNewsType)
-	return c.send(ctx, EndpointWebSocketRegister, values)
+	return c.WebSocketRegisterNews(ctx, params)
 }
 
 // WebSocketFetch lists the account's registered real-time queries.
 // GET /2/websocket/fetch.
 //
 // Results is a JSON array with one entry per query, each carrying its
-// registration_id, the filters it was registered with (query), how many
-// devices are streaming it now (active_clients) and when one last connected
-// (last_used, UTC). Unmarshal Results into your own type — ArticlesV2() and
-// Articles() are for the news endpoints.
+// registration_id, its stream_type ("news" or "market"), the filters it was
+// registered with (query), how many devices are streaming it now
+// (active_clients) and when one last connected (last_used, UTC). Unmarshal
+// Results into your own type — ArticlesV2() and Articles() are for the news
+// endpoints.
 func (c *Client) WebSocketFetch(ctx context.Context) (*Response, error) {
 	return c.do(ctx, EndpointWebSocketFetch, nil)
 }

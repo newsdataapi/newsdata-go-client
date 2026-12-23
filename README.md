@@ -82,7 +82,9 @@ unchanged.
 | `client.CountNewsV2(ctx, params)` | `/2/count/news` | News counts per time interval |
 | `client.CountMarketV2(ctx, params)` | `/2/count/market` | Market news counts per time interval |
 | `client.CountCryptoV2(ctx, params)` | `/2/count/crypto` | Crypto news counts per time interval |
-| `client.WebSocketRegister(ctx, params)` | `/2/websocket/register` | Register a real-time query |
+| `client.WebSocketRegisterNews(ctx, params)` | `/2/websocket/register/news` | Register a real-time news query |
+| `client.WebSocketRegisterMarket(ctx, params)` | `/2/websocket/register/market` | Register a real-time market news query (needs market access) |
+| `client.WebSocketRegister(ctx, params)` | `/2/websocket/register/news` | Deprecated: use `WebSocketRegisterNews` (or `WebSocketRegisterMarket` for market news) |
 | `client.WebSocketFetch(ctx)` | `/2/websocket/fetch` | List registered queries |
 | `client.WebSocketDelete(ctx, id)` | `/2/websocket/delete` | Delete a registered query |
 
@@ -246,8 +248,9 @@ resp, err := client.NewsV2(ctx, newsdataapi.Params{
 `rawQuery` is mutually exclusive with all other parameters and is validated
 against the endpoint's allowed keys before the request is sent (for the v1
 count endpoints it must also carry `from_date` and `to_date`). It works with
-`ScrollAll`, `Paginate` and `WebSocketRegister` too: parameters are validated
-once, and the page cursor (or `news_type`) is added afterwards.
+`ScrollAll`, `Paginate`, `WebSocketRegisterNews` and `WebSocketRegisterMarket`
+too: parameters are validated once (each register method against its own
+allowed keys), and the page cursor is added afterwards.
 
 ## Client-side validation
 
@@ -277,7 +280,7 @@ The real-time service is part of API v2. Register a query first — the returned
 `registration_id` identifies it from then on:
 
 ```go
-resp, err := client.WebSocketRegister(ctx, newsdataapi.Params{
+resp, err := client.WebSocketRegisterNews(ctx, newsdataapi.Params{
     "q":        "bitcoin",
     "language": "en",
 })
@@ -294,24 +297,49 @@ if !ok {
 }
 ```
 
-`WebSocketRegister` takes the same filter names as `NewsV2` (`q`, `q_in_title`,
-`country`, `exclude_country`, `source_url`, `content`, `exclude_field`,
-`timezone`, …) — the date, paging and sorting filters, `id` and `url` don't
-apply to a standing query. Registering an identical query twice answers HTTP
-409 with the existing id in the error's `ResponseBody`.
+`WebSocketRegisterNews` takes the same filter names as `NewsV2` (`q`,
+`q_in_title`, `country`, `exclude_country`, `source_url`, `content`,
+`exclude_field`, `timezone`, …) — the date, paging and sorting filters, `id`
+and `url` don't apply to a standing query.
+
+For financial-market news, `WebSocketRegisterMarket` takes the filter names of
+`MarketV2` the same way — `market_id` included (listing ids such as
+`aapl-us-vy`); `category`, `exclude_category` and `region` are not accepted and
+return a `*NewsdataValidationError` before any request. It needs market access
+on your plan; without it the server answers 403, returned as
+`*NewsdataAuthError`:
+
+```go
+resp, err := client.WebSocketRegisterMarket(ctx, newsdataapi.Params{
+    "market_id": []string{"aapl-us-vy", "msft-us-vy"},
+})
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+The original `WebSocketRegister` (and `WebSocket.Register`) still registers a
+news query exactly as `WebSocketRegisterNews` (`WebSocket.RegisterNews`) does,
+but it is deprecated and will be removed in a future release.
+
+Registering an identical query twice answers HTTP 409 with the existing id in
+the error's `ResponseBody`.
 
 `WebSocketFetch` lists every registered query: `Results` is a JSON array with
-one entry per query, carrying its `registration_id`, the filters it was
-registered with (`query`), how many devices are streaming it now
-(`active_clients`) and when one last connected (`last_used`, UTC) — unmarshal
-it into your own type. `WebSocketDelete` removes one. Once every registration
-the plan allows is in use, registering another returns a 429
-`NewsdataRateLimitError` carrying the code `RegistrationLimitExceeded`; it is
-not retried, since only deleting a registration frees a slot.
+one entry per query, carrying its `registration_id`, its `stream_type` (`news`
+or `market`), the filters it was registered with (`query`), how many devices
+are streaming it now (`active_clients`) and when one last connected
+(`last_used`, UTC) — unmarshal it into your own type. `WebSocketDelete`
+removes one. Once every registration the plan allows is in use, registering
+another returns a 429 `NewsdataRateLimitError` carrying the code
+`RegistrationLimitExceeded`; it is not retried, since only deleting a
+registration frees a slot.
 
 Then stream. Each response carries `status`, `total_results` and `results` —
 decoded into `Status`, `TotalResults` and `Results` — and its articles use the
-v2 layout, so decode them with `ArticlesV2()`:
+v2 layout of `NewsV2` (or of `MarketV2` for a market registration: `MarketID`
+and `Ticker` set, no `Category` or `AI.Region`), so decode them with
+`ArticlesV2()`:
 
 ```go
 ws := newsdataapi.NewWebSocket(client)
@@ -342,7 +370,8 @@ Transient drops (network errors, server restarts, abnormal closes) are
 reconnected automatically with a capped exponential backoff. Pass
 `WithWSReconnect(false)` to stop on the first disconnect instead. A permanent
 rejection — bad API key or unknown
-`registration_id`, exhausted API credits, or too many simultaneous devices — returns
+`registration_id`, missing market access (for a market registration),
+exhausted API credits, or too many simultaneous devices — returns
 `*NewsdataWebSocketAuthError` and is **not** retried.
 
 When it refuses a connection, the server accepts the handshake, sends one error
@@ -350,8 +379,9 @@ response — `{"status":"error","results":{"message":"…","code":"…"}}` — a
 closes. That response never reaches your handler: it becomes the returned
 error, whose `Message` is the server's explanation, `Code` its error code and
 `ResponseBody` the raw response. Close code **1008** is permanent; its reason
-is the bare code: `Unauthorized` or `InvalidRequest` (bad key or unknown
-`registration_id`), `ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
+is the bare code: `Unauthorized` or `InvalidRequest` (bad key, unknown
+`registration_id`, or no market access for a market registration),
+`ApiLimitExceeded` or `ApiKeyLimitExceeded` (credits used
 up), `DeviceLimitExceeded` (more than 5 devices on one `registration_id`).
 Every other close code — `1011` (server error) and `1013` (the client read too
 slowly) included — is transient and reconnects; with `WithWSReconnect(false)`

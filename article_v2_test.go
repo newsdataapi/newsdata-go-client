@@ -118,6 +118,77 @@ func TestArticleV2DecodesGroupedFields(t *testing.T) {
 	}
 }
 
+// v2MarketArticle is one article in the market layout, as MarketV2 and a
+// market real-time registration send it: market_id and ticker, no category
+// and no ai.region.
+const v2MarketArticle = `{
+  "id": "4b3a29180f6e5d4c3b2a19087f6e5d4c",
+  "title": "Apple and Microsoft lead tech rally",
+  "meta_description": "Shares of the two largest listed companies rose on Tuesday.",
+  "content": "Full article text...",
+  "url": "https://www.example.com/markets/tech-rally",
+  "published_at": "2026-12-15T14:05:00Z",
+  "fetched_at": "2026-12-15T14:07:31Z",
+  "datatype": "news",
+  "language": "english",
+  "country": ["united states of america"],
+  "keyword": ["stocks"],
+  "creator": ["John Roe"],
+  "market_id": ["aapl-us-vy", "msft-us-vy"],
+  "ticker": ["AAPL", "MSFT"],
+  "duplicate": false,
+  "media": {"image_url": "https://www.example.com/images/rally.jpg", "video_url": null},
+  "source": {
+    "name": "Example Markets",
+    "url": "https://www.example.com",
+    "icon_url": "https://www.example.com/icon.png",
+    "priority": 2310
+  },
+  "ai": {
+    "summary": "Apple and Microsoft shares led a broad rally in technology stocks.",
+    "sentiment": {"label": "positive", "score": {"negative": 2.1, "neutral": 20.4, "positive": 77.5}},
+    "tag": ["stock market"],
+    "organization": ["apple", "microsoft"]
+  }
+}`
+
+func TestArticleV2DecodesTheMarketLayout(t *testing.T) {
+	var resp Response
+	if err := json.Unmarshal([]byte(`{"status":"success","total_results":1,"results":[`+v2MarketArticle+`]}`), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	articles, err := resp.ArticlesV2()
+	if err != nil {
+		t.Fatalf("ArticlesV2: %v", err)
+	}
+	if len(articles) != 1 {
+		t.Fatalf("got %d articles", len(articles))
+	}
+	a := articles[0]
+
+	if len(a.MarketID) != 2 || a.MarketID[0] != "aapl-us-vy" || a.MarketID[1] != "msft-us-vy" {
+		t.Errorf("MarketID = %v", a.MarketID)
+	}
+	if len(a.Ticker) != 2 || a.Ticker[0] != "AAPL" || a.Ticker[1] != "MSFT" {
+		t.Errorf("Ticker = %v", a.Ticker)
+	}
+	if a.Category != nil {
+		t.Errorf("Category = %v, want nil for the market layout", a.Category)
+	}
+	if a.AI.Region != nil {
+		t.Errorf("AI.Region = %v, want nil for the market layout", a.AI.Region)
+	}
+	if a.ID != "4b3a29180f6e5d4c3b2a19087f6e5d4c" || a.URL != "https://www.example.com/markets/tech-rally" {
+		t.Errorf("ID = %q, URL = %q", a.ID, a.URL)
+	}
+	if a.Source.Name != "Example Markets" || a.Source.Priority.Int() != 2310 {
+		t.Errorf("Source = %+v", a.Source)
+	}
+	if a.AI.Sentiment.Label != "positive" || len(a.AI.Organization) != 2 || a.AI.Organization[1] != "microsoft" {
+		t.Errorf("AI = %+v", a.AI)
+	}
+}
+
 func TestArticleV2MissingGroupsAreZero(t *testing.T) {
 	var a ArticleV2
 	if err := json.Unmarshal([]byte(`{"id":"x","title":"hi"}`), &a); err != nil {

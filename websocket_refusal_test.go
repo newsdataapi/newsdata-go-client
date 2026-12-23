@@ -249,7 +249,7 @@ func TestWebSocketASlowCallbackDoesNotDropAHealthyConnection(t *testing.T) {
 
 // ---- registration: rawQuery and news_type ----------------------------------
 
-func TestWebSocketRegisterWithRawQuerySendsItsParametersPlusNewsType(t *testing.T) {
+func TestWebSocketRegisterNewsWithRawQuerySendsItsParameters(t *testing.T) {
 	var query string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
@@ -261,17 +261,17 @@ func TestWebSocketRegisterWithRawQuerySendsItsParametersPlusNewsType(t *testing.
 		t.Fatal(err)
 	}
 
-	if _, err := c.WebSocketRegister(context.Background(), Params{"rawQuery": "q=bitcoin&language=en"}); err != nil {
+	if _, err := c.WebSocketRegisterNews(context.Background(), Params{"rawQuery": "q=bitcoin&language=en"}); err != nil {
 		t.Fatalf("register returned %v", err)
 	}
-	for _, want := range []string{"q=bitcoin", "language=en", "news_type=news"} {
+	for _, want := range []string{"q=bitcoin", "language=en"} {
 		if !strings.Contains(query, want) {
 			t.Errorf("query %q lacks %s", query, want)
 		}
 	}
 }
 
-func TestWebSocketRegisterRejectsACallerSuppliedNewsType(t *testing.T) {
+func TestWebSocketRegisterNewsRejectsACallerSuppliedNewsType(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -283,7 +283,7 @@ func TestWebSocketRegisterRejectsACallerSuppliedNewsType(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = c.WebSocketRegister(context.Background(), Params{"q": "x", "news_type": "market"})
+	_, err = c.WebSocketRegisterNews(context.Background(), Params{"q": "x", "news_type": "market"})
 	var vErr *NewsdataValidationError
 	if !errors.As(err, &vErr) {
 		t.Fatalf("error = %v, want *NewsdataValidationError", err)
