@@ -285,7 +285,7 @@ func TestWebSocketNextDelayDoublesAndCaps(t *testing.T) {
 
 // ---- query management -------------------------------------------------
 
-func TestWebSocketRegisterPostsWithNewsType(t *testing.T) {
+func TestWebSocketRegisterNewsPostsTheFilters(t *testing.T) {
 	var method, query string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, query = r.Method, r.URL.RawQuery
@@ -297,15 +297,12 @@ func TestWebSocketRegisterPostsWithNewsType(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.WebSocketRegister(context.Background(), Params{"q": "bitcoin"})
+	resp, err := c.WebSocketRegisterNews(context.Background(), Params{"q": "bitcoin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if method != http.MethodPost {
 		t.Errorf("method = %s, want POST", method)
-	}
-	if !strings.Contains(query, "news_type=news") {
-		t.Errorf("query %q should carry news_type=news", query)
 	}
 	if !strings.Contains(query, "q=bitcoin") {
 		t.Errorf("query %q should carry the filter", query)
@@ -319,8 +316,8 @@ func TestWebSocketRegisterPostsWithNewsType(t *testing.T) {
 	}
 }
 
-// WebSocketRegister must not mutate the caller's Params.
-func TestWebSocketRegisterDoesNotMutateCallerParams(t *testing.T) {
+// WebSocketRegisterNews must not mutate the caller's Params.
+func TestWebSocketRegisterNewsDoesNotMutateCallerParams(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"status":"success","results":{}}`))
 	}))
@@ -328,11 +325,11 @@ func TestWebSocketRegisterDoesNotMutateCallerParams(t *testing.T) {
 
 	c, _ := NewClient("key", WithBaseURL(srv.URL))
 	params := Params{"q": "bitcoin"}
-	if _, err := c.WebSocketRegister(context.Background(), params); err != nil {
+	if _, err := c.WebSocketRegisterNews(context.Background(), params); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := params["news_type"]; ok {
-		t.Error("WebSocketRegister leaked news_type into the caller's Params")
+	if len(params) != 1 || params["q"] != "bitcoin" {
+		t.Errorf("WebSocketRegisterNews changed the caller's Params: %v", params)
 	}
 }
 
@@ -399,14 +396,14 @@ func TestWebSocketManagementAcceptsResultlessSuccess(t *testing.T) {
 
 // ---- API version 2 -------------------------------------------------------
 // The real-time service moved to API version 2: the management endpoints sit
-// under /2/, news_type names the v2 news feed, and a registration takes the v2
-// filter vocabulary only.
+// under /2/ and a registration takes the v2 filter vocabulary only.
 
 func TestWebSocketEndpointsAreUnderAPIVersion2(t *testing.T) {
 	for key, want := range map[string]string{
-		"websocket_register": "2/websocket/register",
-		"websocket_fetch":    "2/websocket/fetch",
-		"websocket_delete":   "2/websocket/delete",
+		"websocket_register_news":   "2/websocket/register/news",
+		"websocket_register_market": "2/websocket/register/market",
+		"websocket_fetch":           "2/websocket/fetch",
+		"websocket_delete":          "2/websocket/delete",
 	} {
 		if got := endpoints[key]; got != want {
 			t.Errorf("endpoints[%q] = %q, want %q", key, got, want)
@@ -414,21 +411,15 @@ func TestWebSocketEndpointsAreUnderAPIVersion2(t *testing.T) {
 	}
 }
 
-func TestWSNewsTypeNamesTheV2NewsFeed(t *testing.T) {
-	if wsNewsType != "news" {
-		t.Errorf("wsNewsType = %q, want news", wsNewsType)
-	}
-}
-
 func TestWebSocketRegisterTakesTheV2FilterNames(t *testing.T) {
-	set := filters["websocket_register"]
+	set := filters[EndpointWebSocketRegisterNews]
 	for _, name := range []string{
 		"q_in_title", "q_in_meta", "exclude_country", "exclude_category",
 		"exclude_language", "source_url", "exclude_source_url",
 		"source_priority", "content", "remove_duplicate", "exclude_field",
 	} {
 		if !set[name] {
-			t.Errorf("websocket_register should accept %s", name)
+			t.Errorf("websocket_register_news should accept %s", name)
 		}
 	}
 	for _, name := range []string{
@@ -438,35 +429,35 @@ func TestWebSocketRegisterTakesTheV2FilterNames(t *testing.T) {
 		"removeduplicate", "excludefield",
 	} {
 		if set[name] {
-			t.Errorf("websocket_register should no longer accept %s", name)
+			t.Errorf("websocket_register_news should no longer accept %s", name)
 		}
 	}
 	// Still no date or paging filters on a standing query.
 	for _, name := range []string{"from_date", "to_date", "page", "size", "sort"} {
 		if set[name] {
-			t.Errorf("websocket_register should not accept %s", name)
+			t.Errorf("websocket_register_news should not accept %s", name)
 		}
 	}
 }
 
-func TestWebSocketRegisterRejectsAV1FilterName(t *testing.T) {
+func TestWebSocketRegisterNewsRejectsAV1FilterName(t *testing.T) {
 	c, err := NewClient("key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.WebSocketRegister(context.Background(), Params{"qintitle": "pizza"})
+	_, err = c.WebSocketRegisterNews(context.Background(), Params{"qintitle": "pizza"})
 	var ve *NewsdataValidationError
 	if !errors.As(err, &ve) {
 		t.Fatalf("error = %v (%T), want *NewsdataValidationError", err, err)
 	}
 }
 
-func TestWebSocketRegisterKeepsTheV2SourceURLMutexGroup(t *testing.T) {
+func TestWebSocketRegisterNewsKeepsTheV2SourceURLMutexGroup(t *testing.T) {
 	c, err := NewClient("key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.WebSocketRegister(context.Background(), Params{
+	_, err = c.WebSocketRegisterNews(context.Background(), Params{
 		"source_url":         "a.com",
 		"exclude_source_url": "b.com",
 	})
@@ -494,7 +485,7 @@ func TestRegistrationLimitExceededKeepsTheBaseError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.WebSocketRegister(context.Background(), Params{"q": "x"})
+	_, err = c.WebSocketRegisterNews(context.Background(), Params{"q": "x"})
 
 	var rl *NewsdataRateLimitError
 	if !errors.As(err, &rl) {

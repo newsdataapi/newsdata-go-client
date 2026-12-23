@@ -157,9 +157,9 @@ func (e *NewsdataWebSocketError) Error() string {
 func (e *NewsdataWebSocketError) Unwrap() error { return e.Err }
 
 // NewsdataWebSocketAuthError indicates the server rejected the connection —
-// bad API key, missing WebSocket entitlement, unknown registration_id, device
-// limit reached, or exhausted quota. It is never retried, regardless of the
-// reconnect setting.
+// bad API key, missing WebSocket entitlement (or market access, for a market
+// registration), unknown registration_id, device limit reached, or exhausted
+// quota. It is never retried, regardless of the reconnect setting.
 type NewsdataWebSocketAuthError struct {
 	*NewsdataWebSocketError
 }

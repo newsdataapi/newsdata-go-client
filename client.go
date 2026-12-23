@@ -40,9 +40,16 @@ const (
 	EndpointCountCryptoV2 = "count_crypto_v2"
 
 	// Real-time WebSocket query management.
+	EndpointWebSocketRegisterNews   = "websocket_register_news"
+	EndpointWebSocketRegisterMarket = "websocket_register_market"
+	EndpointWebSocketFetch          = "websocket_fetch"
+	EndpointWebSocketDelete         = "websocket_delete"
+
+	// EndpointWebSocketRegister names the original register endpoint.
+	//
+	// Deprecated: Use EndpointWebSocketRegisterNews instead.
+	// EndpointWebSocketRegister will be removed in a future release.
 	EndpointWebSocketRegister = "websocket_register"
-	EndpointWebSocketFetch    = "websocket_fetch"
-	EndpointWebSocketDelete   = "websocket_delete"
 )
 
 // Client is the HTTP client for the Newsdata.io API. Construct with NewClient

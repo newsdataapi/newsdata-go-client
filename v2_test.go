@@ -402,12 +402,14 @@ func TestPagingHelpersRejectNonPageableEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	params := map[string]Params{
-		EndpointWebSocketRegister: {"q": "x"},
-		EndpointWebSocketDelete:   {"registration_id": "r1"},
+		EndpointWebSocketRegisterNews:   {"q": "x"},
+		EndpointWebSocketRegisterMarket: {"market_id": "x"},
+		EndpointWebSocketDelete:         {"registration_id": "r1"},
 	}
 	for _, endpoint := range []string{
-		EndpointSources, EndpointSourcesV2, EndpointWebSocketRegister,
-		EndpointWebSocketFetch, EndpointWebSocketDelete, "no_such_endpoint",
+		EndpointSources, EndpointSourcesV2, EndpointWebSocketRegisterNews,
+		EndpointWebSocketRegisterMarket, EndpointWebSocketFetch,
+		EndpointWebSocketDelete, "no_such_endpoint",
 	} {
 		_, err := c.ScrollAll(context.Background(), endpoint, params[endpoint], 0)
 		var ve *NewsdataValidationError
